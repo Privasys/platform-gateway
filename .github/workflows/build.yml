@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # The binary production runs comes from the commit alone.
+          cache: false
 
       - name: Vet
         run: go vet ./...
