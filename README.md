@@ -94,6 +94,10 @@ Traffic already open to a host is cut the moment a route sync marks it quarantin
 
 Each refusal is logged and counted in `gateway_quarantine_refusals_total`, and each cut in `gateway_quarantine_cuts_total`. When the `state` disappears from the feed (release), the next sync serves the route again. The management route of an enclave (`<enclave>-mgr`) is not quarantined, so the clock monitor and operators can still reach it.
 
+### Planned work
+
+A route can also carry `planned`: the platform announced work on the app or its host, until a given time. It changes nothing while the app answers. When the app cannot be reached, a page navigation gets a "Planned update in progress" page that reloads itself, and any other request a JSON `503` with the error `planned_update`. When the host is up but answers `502`, `503` or `504` for the app, only a page navigation is replaced. An adopter hostname is spliced to the enclave, so nothing can be shown there.
+
 ## Configuration
 
 | Flag | Env | Default | Description |
@@ -129,6 +133,12 @@ With version info:
 
 ```bash
 go build -ldflags="-X main.Version=v1.0.0 -X main.GitCommit=$(git rev-parse --short HEAD) -X main.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o gateway ./cmd/gateway
+```
+
+A `v*` tag on `main` is built and released by CI (`.github/workflows/build.yml`): the Linux binary, its checksum and a provenance attestation. That binary is what the gateways run. To check one:
+
+```bash
+gh attestation verify platform-gateway-linux-amd64 -R Privasys/platform-gateway
 ```
 
 ## Docker

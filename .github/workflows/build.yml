@@ -1,0 +1,91 @@
+# Copyright (c) Privasys. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0.
+
+# Every change is tested and built. A v* tag also releases the Linux binary
+# the gateways run, with its checksum and a provenance attestation. The tag
+# must name a commit on main.
+
+name: Build Gateway
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      - name: Build
+        env:
+          CGO_ENABLED: 0
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          # The commit's own time, so the same commit builds the same binary.
+          built="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X main.Version=${GITHUB_REF_NAME} -X main.GitCommit=${GITHUB_SHA} -X main.BuildTime=${built}" \
+            -o dist/platform-gateway-linux-amd64 ./cmd/gateway
+          cd dist && sha256sum platform-gateway-linux-amd64 | tee platform-gateway-linux-amd64.sha256
+
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: platform-gateway
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: The tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: platform-gateway
+          path: dist
+
+      - name: The binary is the one that was built
+        run: cd dist && sha256sum -c platform-gateway-linux-amd64.sha256
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/platform-gateway-linux-amd64
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --verify-tag --title "$GITHUB_REF_NAME"
+          --notes "Gateway binary for Linux amd64, built from $GITHUB_SHA."
