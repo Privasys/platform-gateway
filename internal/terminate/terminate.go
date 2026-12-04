@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Privasys/platform-gateway/internal/planned"
 	"github.com/Privasys/platform-gateway/internal/quarantine"
 	"github.com/Privasys/platform-gateway/internal/routetable"
 	"github.com/prometheus/client_golang/prometheus"
@@ -564,8 +565,12 @@ func (h *Handler) proxyFor(route routetable.Route) (*httputil.ReverseProxy, erro
 	rp := httputil.NewSingleHostReverseProxy(target)
 	rp.Transport = transport
 	rp.ErrorLog = log.Default()
-	rp.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+	rp.ErrorHandler = func(w http.ResponseWriter, req *http.Request, err error) {
 		log.Printf("terminate: reverse proxy error for %q: %v", route.SNI, err)
+		if work := h.plannedWork(route); work != nil {
+			planned.Write(w, req, work)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = w.Write([]byte("502 Bad Gateway: upstream enclave unreachable\n"))
@@ -581,6 +586,9 @@ func (h *Handler) proxyFor(route routetable.Route) (*httputil.ReverseProxy, erro
 	// allowed". Strip the upstream copies so only the gateway's
 	// values survive.
 	rp.ModifyResponse = func(resp *http.Response) error {
+		if work := h.plannedWork(route); work != nil {
+			planned.Replace(resp, work)
+		}
 		// A response the enclave marked public was served in the clear on
 		// a surface the app declared (its static shell or a public route);
 		// the runtime owns its CORS there (an open "*" with no credentials,
@@ -776,6 +784,19 @@ func (h *Handler) quarantined(route routetable.Route) bool {
 	}
 	live, ok := h.lookup(route.SNI)
 	return ok && live.Quarantined()
+}
+
+// plannedWork is the work announced on route in the live table, which a
+// proxy built before the announcement does not carry.
+func (h *Handler) plannedWork(route routetable.Route) *routetable.PlannedWork {
+	if h.lookup != nil {
+		live, ok := h.lookup(route.SNI)
+		if !ok {
+			return nil
+		}
+		route = live
+	}
+	return route.PlannedNow(time.Now())
 }
 
 // refuseQuarantined answers req with the quarantine 503 and records it.

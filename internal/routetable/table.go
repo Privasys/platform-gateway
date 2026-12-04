@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // Route maps an SNI hostname to an upstream backend.
@@ -53,6 +54,27 @@ type Route struct {
 	// address for the header, so an enclave that does not expect one never
 	// gets one.
 	ProxyProtocol bool `json:"proxy_protocol,omitempty"`
+	// Planned is the work the platform announced on the app or its host. It
+	// changes only what the gateway answers when the app cannot be reached.
+	Planned *PlannedWork `json:"planned,omitempty"`
+}
+
+// PlannedWork is announced work on a route's app.
+type PlannedWork struct {
+	Until time.Time `json:"until"`
+	// App is the app's display name, and StatusURL its public status page
+	// when it has one.
+	App       string `json:"app,omitempty"`
+	StatusURL string `json:"status_url,omitempty"`
+}
+
+// PlannedNow is the work announced on the route that has not ended, or nil.
+// The route table is pulled, so the end is checked here as well.
+func (r Route) PlannedNow(now time.Time) *PlannedWork {
+	if r.Planned == nil || !now.Before(r.Planned.Until) {
+		return nil
+	}
+	return r.Planned
 }
 
 // Route modes for adopter hostnames (see Route.Mode).
@@ -250,6 +272,9 @@ func ComputeVersion(routes []Route) string {
 		// feed that carries no state is unchanged.
 		if r.State != "" {
 			fmt.Fprintf(h, "\x00%s", r.State)
+		}
+		if r.Planned != nil {
+			fmt.Fprintf(h, "\x00planned=%d", r.Planned.Until.Unix())
 		}
 		h.Write([]byte("\n"))
 	}
