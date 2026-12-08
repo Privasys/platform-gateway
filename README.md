@@ -69,7 +69,9 @@ The gateway polls the control plane's `GET /api/v1/internal/routes` (`-poll-inte
 | `mode` | On an adopter hostname: `direct` or `direct-pending`. |
 | `proxy_protocol` | On a direct route: send a PROXY protocol v2 header (see above). |
 
-A change of upstream, canonical name, mode or `proxy_protocol` retires the route: its cached proxy and connection pools are dropped.
+A change of upstream, canonical name, mode, `proxy_protocol` or `attestation_policy` retires the route, and so does its removal: the connections open for it are closed, spliced and terminated alike, and its cached proxy and connection pools are dropped. Clients reconnect and are routed afresh.
+
+An answer with no routes is not applied over a table that has some, unless it carries `"empty": true`: the table is kept, the refusal is logged and counted (`gateway_sync_empty_refused_total`).
 
 ### Route States
 

@@ -13,13 +13,24 @@ import (
 	"time"
 
 	"github.com/Privasys/platform-gateway/internal/routetable"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
 // RoutesResponse is the JSON response from GET /api/v1/internal/routes.
 type RoutesResponse struct {
 	Routes  []routetable.Route `json:"routes"`
 	Version string             `json:"version"`
+	// Empty states that the table is meant to hold no route at all. Without
+	// it, an answer with no routes is not applied over a table that has
+	// some (see fetchOnce).
+	Empty bool `json:"empty,omitempty"`
 }
+
+var emptyRefused = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "gateway_sync_empty_refused_total",
+	Help: "Route answers with no routes that were not applied over a table that has some",
+})
 
 // Syncer periodically fetches routes from the management service.
 type Syncer struct {
@@ -114,6 +125,18 @@ func (s *Syncer) fetchOnce(ctx context.Context) {
 	var result RoutesResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		s.recordError(fmt.Errorf("decode routes: %w", err))
+		return
+	}
+
+	// An answer with no routes would empty the table and close every open
+	// connection on this gateway. One wrong answer from the control plane (a
+	// query that failed quietly, a database just restored) must not do that:
+	// it is applied only when the control plane says the table is meant to be
+	// empty, or when the table holds nothing anyway. The table is kept, and
+	// the refusal is logged, counted and shown as the last sync error.
+	if len(result.Routes) == 0 && !result.Empty && s.table.Count() > 0 {
+		emptyRefused.Inc()
+		s.recordError(fmt.Errorf("fetch routes: the control plane sent no routes without saying the table is empty; keeping the %d in place", s.table.Count()))
 		return
 	}
 
