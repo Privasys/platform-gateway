@@ -672,9 +672,14 @@ func makeRATLSVerifier(caPool *x509.CertPool, insecureSkip bool, policy *PolicyD
 			return fmt.Errorf("parse leaf: %w", err)
 		}
 
-		// Optional CA-chain validation. Most deployments will configure a
-		// pool with the platform's intermediary CA; tests can skip.
-		if !insecureSkip && caPool != nil {
+		// The chain must end at the platform's CA. A handler built with
+		// neither a CA nor the explicit test switch refuses every upstream:
+		// it never falls back to accepting any certificate.
+		if !insecureSkip {
+			if caPool == nil {
+				upstreamHandshakes.WithLabelValues("chain_invalid").Inc()
+				return fmt.Errorf("no upstream CA configured: upstream certificate cannot be checked")
+			}
 			intermediates := x509.NewCertPool()
 			for _, raw := range rawCerts[1:] {
 				if c, err := x509.ParseCertificate(raw); err == nil {

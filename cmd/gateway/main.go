@@ -75,16 +75,15 @@ func main() {
 		if err != nil {
 			log.Fatalf("certloader: %v", err)
 		}
-		var caPool *x509.CertPool
-		if cfg.UpstreamCA != "" {
-			caBytes, err := os.ReadFile(cfg.UpstreamCA)
-			if err != nil {
-				log.Fatalf("read upstream-ca %s: %v", cfg.UpstreamCA, err)
-			}
-			caPool = x509.NewCertPool()
-			if !caPool.AppendCertsFromPEM(caBytes) {
-				log.Fatalf("upstream-ca: no certificates parsed from %s", cfg.UpstreamCA)
-			}
+		// Required in terminate mode (config.validate): every enclave
+		// certificate is checked against it.
+		caBytes, err := os.ReadFile(cfg.UpstreamCA)
+		if err != nil {
+			log.Fatalf("read upstream-ca %s: %v", cfg.UpstreamCA, err)
+		}
+		caPool := x509.NewCertPool()
+		if !caPool.AppendCertsFromPEM(caBytes) {
+			log.Fatalf("upstream-ca: no certificates parsed from %s", cfg.UpstreamCA)
 		}
 		// Certificate resolution per ClientHello: the platform wildcard only.
 		// An adopter hostname is spliced to its enclave, which holds its own
@@ -101,7 +100,6 @@ func main() {
 			DialTimeout:  cfg.DialTimeout,
 			IdleTimeout:  cfg.IdleTimeout,
 			CACertPool:   caPool,
-			InsecureSkip: caPool == nil, // no CA pool ⇒ rely on OID policy only
 			CORSOrigins:  splitAndTrim(cfg.CORSOrigins),
 			AppDomains:   splitAndTrim(cfg.AppDomains),
 			Lookup:       table.Lookup,

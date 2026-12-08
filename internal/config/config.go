@@ -4,6 +4,7 @@ package config
 import (
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"time"
 )
@@ -64,7 +65,7 @@ func Load() (*Config, error) {
 	flag.IntVar(&cfg.MaxConnsPerIP, "max-conns-per-ip", envOrInt("GATEWAY_MAX_CONNS_PER_IP", 256), "Concurrent client connections per source IPv4 address or IPv6 /64; more are closed on accept (0 disables)")
 	flag.StringVar(&cfg.TLSCertPath, "tls-cert", envOr("GATEWAY_TLS_CERT", ""), "Path to public TLS wildcard certificate PEM (enables terminate mode)")
 	flag.StringVar(&cfg.TLSKeyPath, "tls-key", envOr("GATEWAY_TLS_KEY", ""), "Path to public TLS wildcard certificate key PEM")
-	flag.StringVar(&cfg.UpstreamCA, "upstream-ca", envOr("GATEWAY_UPSTREAM_CA", ""), "Optional CA bundle to validate enclave RA-TLS chains in terminate mode")
+	flag.StringVar(&cfg.UpstreamCA, "upstream-ca", envOr("GATEWAY_UPSTREAM_CA", ""), "CA bundle (PEM) every enclave certificate must chain to. Required in terminate mode.")
 	flag.BoolVar(&cfg.DirectProxyProtocol, "direct-proxy-protocol", envOr("GATEWAY_DIRECT_PROXY_PROTOCOL", "") == "true", "Ignored. The PROXY protocol v2 header is sent per route, on direct routes whose enclave confirmed it expects one.")
 	flag.StringVar(&cfg.CORSOrigins, "cors-origins", envOr("GATEWAY_CORS_ORIGINS", ""), "Comma-separated list of allowed CORS origins for terminate-mode routes. Supports exact origins (https://chat.privasys.org) and wildcard suffixes (*.privasys.org or https://*.privasys.org). Empty disables CORS.")
 	flag.StringVar(&cfg.AppDomains, "app-domains", envOr("GATEWAY_APP_DOMAINS", ""), "Comma-separated domains whose subdomains are tenant apps (e.g. apps.privasys.org). A wildcard CORS origin never matches an app under one; labels \"apps\" and \"apps-*\" are recognised without this.")
@@ -80,17 +81,37 @@ func Load() (*Config, error) {
 	cfg.DialTimeout = time.Duration(*dialSec) * time.Second
 	cfg.IdleTimeout = time.Duration(*idleSec) * time.Second
 
-	if cfg.ManagementURL == "" {
-		return nil, fmt.Errorf("management-url is required (set -management-url or GATEWAY_MANAGEMENT_URL)")
-	}
-	if cfg.Tunnels && cfg.TLSCertPath == "" {
-		return nil, fmt.Errorf("tunnels require terminate mode (set -tls-cert and -tls-key)")
-	}
-	if (cfg.TLSCertPath == "") != (cfg.TLSKeyPath == "") {
-		return nil, fmt.Errorf("tls-cert and tls-key must both be set or both empty")
+	if err := cfg.validate(); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil
+}
+
+// validate refuses a configuration the gateway must not start with.
+func (cfg *Config) validate() error {
+	if cfg.ManagementURL == "" {
+		return fmt.Errorf("management-url is required (set -management-url or GATEWAY_MANAGEMENT_URL)")
+	}
+	// The routes say where every connection goes, and the request for them
+	// carries the gateway's token: both travel over TLS or not at all.
+	if u, err := url.Parse(cfg.ManagementURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("management-url must be an https URL, got %q", cfg.ManagementURL)
+	}
+	if cfg.Tunnels && cfg.TLSCertPath == "" {
+		return fmt.Errorf("tunnels require terminate mode (set -tls-cert and -tls-key)")
+	}
+	if (cfg.TLSCertPath == "") != (cfg.TLSKeyPath == "") {
+		return fmt.Errorf("tls-cert and tls-key must both be set or both empty")
+	}
+	// In terminate mode the gateway reads the traffic and opens its own
+	// connection to the enclave. Without a CA to check the enclave's
+	// certificate against, it would hand that traffic to whatever answers at
+	// the enclave's address.
+	if cfg.TLSCertPath != "" && cfg.UpstreamCA == "" {
+		return fmt.Errorf("terminate mode requires upstream-ca (set -upstream-ca or GATEWAY_UPSTREAM_CA): the CA every enclave certificate chains to")
+	}
+	return nil
 }
 
 func envOr(key, fallback string) string {
