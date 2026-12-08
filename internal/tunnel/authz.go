@@ -33,7 +33,7 @@ func NewMgmtAuthorizer(mgmtURL, token string) *MgmtAuthorizer {
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13},
 			},
 		},
 	}

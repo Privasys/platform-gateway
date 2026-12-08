@@ -399,7 +399,7 @@ func (h *Handler) muxPoolFor(route routetable.Route) *gwMuxPool {
 		tlsCfg: &tls.Config{
 			InsecureSkipVerify:    true, // RA-TLS verified in VerifyPeerCertificate
 			VerifyPeerCertificate: makeRATLSVerifier(h.caCertPool, h.insecureSkip, policy, route.SNI),
-			MinVersion:            tls.VersionTLS12,
+			MinVersion:            tls.VersionTLS13,
 			ServerName:            route.SNI,
 		},
 	}

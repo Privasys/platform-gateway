@@ -79,3 +79,10 @@ func TestWildcardCoversOnlyPlatformNames(t *testing.T) {
 		t.Error("expected an error for an adopter hostname")
 	}
 }
+
+// The public terminate listener accepts TLS 1.3 only.
+func TestTLSConfigIsTLS13Only(t *testing.T) {
+	if got := (&Resolver{}).TLSConfig().MinVersion; got != tls.VersionTLS13 {
+		t.Fatalf("MinVersion = %#x, want TLS 1.3", got)
+	}
+}

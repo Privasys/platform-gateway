@@ -72,7 +72,7 @@ func (r *Resolver) wildcardFor(name string) *tls.Certificate {
 func (r *Resolver) TLSConfig() *tls.Config {
 	return &tls.Config{
 		GetCertificate: r.GetCertificate,
-		MinVersion:     tls.VersionTLS12,
+		MinVersion:     tls.VersionTLS13,
 		NextProtos:     []string{"http/1.1"},
 	}
 }

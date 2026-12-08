@@ -73,7 +73,7 @@ func (l *Loader) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) 
 func (l *Loader) TLSConfig() *tls.Config {
 	return &tls.Config{
 		GetCertificate: l.GetCertificate,
-		MinVersion:     tls.VersionTLS12,
+		MinVersion:     tls.VersionTLS13,
 		NextProtos:     []string{"http/1.1"},
 	}
 }

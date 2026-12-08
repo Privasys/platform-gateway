@@ -47,7 +47,7 @@ func New(table *routetable.Table, managementURL, authToken string, interval time
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{
-					MinVersion: tls.VersionTLS12,
+					MinVersion: tls.VersionTLS13,
 				},
 				MaxIdleConns:    2,
 				IdleConnTimeout: 90 * time.Second,

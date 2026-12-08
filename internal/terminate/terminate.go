@@ -548,7 +548,7 @@ func (h *Handler) proxyFor(route routetable.Route) (*httputil.ReverseProxy, erro
 			// expected enclave identity.
 			InsecureSkipVerify:    true,
 			VerifyPeerCertificate: makeRATLSVerifier(h.caCertPool, h.insecureSkip, policy, upstreamName),
-			MinVersion:            tls.VersionTLS12,
+			MinVersion:            tls.VersionTLS13,
 			// ServerName drives the ClientHello SNI. The upstream is
 			// usually an IP address, in which case Go would otherwise
 			// default to the IP literal as SNI — many enclave TLS
