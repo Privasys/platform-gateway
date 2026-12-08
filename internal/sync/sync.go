@@ -111,6 +111,7 @@ func (s *Syncer) fetchOnce(ctx context.Context) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotModified {
+		s.table.Sweep()
 		s.lastSync = time.Now()
 		s.lastErr = nil
 		return
@@ -146,6 +147,7 @@ func (s *Syncer) fetchOnce(ctx context.Context) {
 
 	previous := s.table.Snapshot()
 	changed := s.table.Update(result.Routes, result.Version)
+	s.table.Sweep()
 	s.lastSync = time.Now()
 	s.lastErr = nil
 

@@ -138,7 +138,9 @@ func TestRetiredRouteCutsOpenSplice(t *testing.T) {
 		t.Fatalf("tracked connections = %d, want only the new one", n)
 	}
 
-	// The host leaves the table: the connection to the new place is cut too.
+	// The host leaves the table for good (no grace period here): the
+	// connection to the new place is cut too.
+	table.SetRemovalGrace(0)
 	table.Update(nil, "v3")
 	mustBeClosed(t, fresh, "after the host left the table")
 }
@@ -197,5 +199,41 @@ func TestPolicyChangeCutsOpenSplice(t *testing.T) {
 	table.Update([]routetable.Route{withPolicy, {SNI: "other.apps.example.org", Upstream: upstream}}, "v3")
 	if got, err := ask(fresh); err != nil || got != "same" {
 		t.Fatalf("after the same policy again: %q, %v", got, err)
+	}
+}
+
+// A route that drops out of one answer from the control plane and is back in
+// the next closes nothing: the connection stays usable throughout, although no
+// new connection finds a route while the host is missing.
+func TestRouteBlinkKeepsOpenSplice(t *testing.T) {
+	upstream := namedEnclave(t, "same")
+	table := routetable.New()
+	g, tracker := retireGateway(t, table)
+	route := routetable.Route{SNI: spliceTestHost, Upstream: upstream}
+	other := routetable.Route{SNI: "other.apps.example.org", Upstream: upstream}
+	table.Update([]routetable.Route{route, other}, "v1")
+	tc := spliceTo(t, g)
+	if got, err := ask(tc); err != nil || got != "same" {
+		t.Fatalf("%q, %v", got, err)
+	}
+
+	// Missing from one answer.
+	table.Update([]routetable.Route{other}, "v2")
+	table.Sweep()
+	if got, err := ask(tc); err != nil || got != "same" {
+		t.Fatalf("while the route is missing: %q, %v", got, err)
+	}
+	if _, ok := table.Lookup(spliceTestHost); ok {
+		t.Fatal("a missing host still has a route for new connections")
+	}
+
+	// Back where it was.
+	table.Update([]routetable.Route{route, other}, "v3")
+	table.Sweep()
+	if got, err := ask(tc); err != nil || got != "same" {
+		t.Fatalf("after the route came back: %q, %v", got, err)
+	}
+	if n := tracker.Open(spliceTestHost); n != 1 {
+		t.Fatalf("tracked connections = %d, want 1", n)
 	}
 }

@@ -405,7 +405,7 @@ func (g *Gateway) handleConn(clientConn net.Conn) {
 	// dialed: this connection was opened for the old place and must not
 	// carry anything there. A move that lands later cuts it through the
 	// tracker. The client reconnects and reaches the new place.
-	if live, ok := g.table.Lookup(hostname); !ok || live.Target() != route.Target() {
+	if g.table.Superseded(route) {
 		connErrors.WithLabelValues("route_retired").Inc()
 		log.Printf("closed splice for %q from %s: route changed while dialing", hostname, clientConn.RemoteAddr())
 		return

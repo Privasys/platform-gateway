@@ -97,15 +97,16 @@ func main() {
 			log.Printf("ignoring -acme-cache %s: adopter hostnames are served by their enclave (direct mode), the gateway no longer issues for them", cfg.ACMECacheDir)
 		}
 		th := terminate.New(terminate.Options{
-			TLSConfig:    resolver.TLSConfig(),
-			DialTimeout:  cfg.DialTimeout,
-			IdleTimeout:  cfg.IdleTimeout,
-			CACertPool:   caPool,
-			CORSOrigins:  splitAndTrim(cfg.CORSOrigins),
-			AppDomains:   splitAndTrim(cfg.AppDomains),
-			Lookup:       table.Lookup,
-			Tracker:      tracker,
-			Dial:         dialer.DialUpstream,
+			TLSConfig:   resolver.TLSConfig(),
+			DialTimeout: cfg.DialTimeout,
+			IdleTimeout: cfg.IdleTimeout,
+			CACertPool:  caPool,
+			CORSOrigins: splitAndTrim(cfg.CORSOrigins),
+			AppDomains:  splitAndTrim(cfg.AppDomains),
+			Lookup:      table.Lookup,
+			Superseded:  table.Superseded,
+			Tracker:     tracker,
+			Dial:        dialer.DialUpstream,
 		})
 		terminator = th
 		forget = th.Forget

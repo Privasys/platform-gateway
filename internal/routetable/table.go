@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -135,6 +136,12 @@ type Table struct {
 
 	onQuarantine atomic.Pointer[func(host string)]
 	onRetired    atomic.Pointer[func(old Route)]
+
+	// Hosts that left the feed and are not retired yet; see RemovalGrace.
+	absentMu sync.Mutex
+	absent   map[string]absentRoute
+	grace    time.Duration
+	now      func() time.Time
 }
 
 // OnQuarantine sets fn to be called, after the new table is in place, for
@@ -146,8 +153,9 @@ func (t *Table) OnQuarantine(fn func(host string)) {
 }
 
 // OnRetired sets fn to be called, after the new table is in place, with
-// every route an Update retires: its host left the table, or its Target
-// changed (another upstream, upstream name, mode or attestation policy). It
+// every route that is retired: its Target changed (at once), or its host has
+// been missing from the feed for the grace period (see settle and Sweep).
+// A Target is the upstream, upstream name, mode and attestation policy. It
 // lets the gateway close the connections it holds for the old route and drop
 // whatever it cached for it (pooled connections, verifiers). fn must not
 // block for long: it runs on the updating goroutine.
@@ -157,7 +165,7 @@ func (t *Table) OnRetired(fn func(old Route)) {
 
 // New creates an empty routing table.
 func New() *Table {
-	t := &Table{}
+	t := &Table{grace: RemovalGrace}
 	empty := make(map[string]Route)
 	t.routes.Store(&empty)
 	v := ""
@@ -228,14 +236,108 @@ func (t *Table) Update(routes []Route, version string) bool {
 		}
 	}
 	if fn := t.onRetired.Load(); fn != nil && *fn != nil {
+		for _, old := range t.settle(prev, m) {
+			(*fn)(old)
+		}
+	} else {
+		t.settle(prev, m)
+	}
+	return true
+}
+
+// RemovalGrace is how long a host may be missing from the feed before its
+// route is retired. A route can drop out of one answer and be back in the
+// next (a deployment passing through a state the feed leaves out); closing its
+// users' connections for that would be an outage of our own making.
+const RemovalGrace = 30 * time.Second
+
+type absentRoute struct {
+	route Route
+	since time.Time
+}
+
+// SetRemovalGrace replaces RemovalGrace for this table. Zero retires a host
+// the moment it leaves the feed.
+func (t *Table) SetRemovalGrace(d time.Duration) {
+	t.absentMu.Lock()
+	t.grace = d
+	t.absentMu.Unlock()
+}
+
+// settle decides which routes the change from prev to cur retires now.
+//
+// A host whose Target changed is retired at once: its traffic now belongs
+// somewhere else, or must prove something else. A host that left the feed is
+// only noted: no new connection finds a route for it, but the connections
+// already open stay until it has been missing for the grace period (Sweep
+// retires it then), or it comes back. Back with the same Target, nothing is
+// retired; back with another, the old route is retired at once.
+func (t *Table) settle(prev *map[string]Route, cur map[string]Route) []Route {
+	t.absentMu.Lock()
+	defer t.absentMu.Unlock()
+	if t.absent == nil {
+		t.absent = make(map[string]absentRoute)
+	}
+	var retired []Route
+	now := t.clock()
+	if prev != nil {
 		for host, old := range *prev {
-			cur, ok := m[host]
-			if !ok || cur.Target() != old.Target() {
-				(*fn)(old)
+			live, ok := cur[host]
+			switch {
+			case !ok:
+				if _, noted := t.absent[host]; !noted {
+					t.absent[host] = absentRoute{route: old, since: now}
+				}
+			case live.Target() != old.Target():
+				retired = append(retired, old)
 			}
 		}
 	}
-	return true
+	for host, a := range t.absent {
+		live, back := cur[host]
+		switch {
+		case back && live.Target() == a.route.Target():
+			delete(t.absent, host)
+		case back, now.Sub(a.since) >= t.grace:
+			retired = append(retired, a.route)
+			delete(t.absent, host)
+		}
+	}
+	return retired
+}
+
+func (t *Table) clock() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+// Sweep retires the hosts that have been missing from the feed for the grace
+// period. Call it after every successful sync, also one that changed nothing.
+func (t *Table) Sweep() {
+	cur := t.routes.Load()
+	retired := t.settle(nil, *cur)
+	if fn := t.onRetired.Load(); fn != nil && *fn != nil {
+		for _, old := range retired {
+			(*fn)(old)
+		}
+	}
+}
+
+// Superseded reports whether a connection opened for route must stop: the
+// host's live route has another Target, or the host is gone for good. A host
+// that is only missing from the feed within the grace period, with the Target
+// the connection was opened for, is not superseded.
+func (t *Table) Superseded(route Route) bool {
+	host := strings.ToLower(route.SNI)
+	if live, ok := t.Lookup(host); ok {
+		return live.Target() != route.Target()
+	}
+	t.absentMu.Lock()
+	defer t.absentMu.Unlock()
+	a, waiting := t.absent[host]
+	return !waiting || a.route.Target() != route.Target()
 }
 
 // Snapshot returns a copy of the current routes (for diagnostics endpoints).

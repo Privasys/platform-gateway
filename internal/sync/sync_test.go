@@ -105,7 +105,9 @@ func TestEmptyAnswerDoesNotEmptyTheTable(t *testing.T) {
 		t.Fatalf("after a good answer: %d routes, %v", table.Count(), s.LastError())
 	}
 
-	// The control plane says the table is meant to be empty: applied.
+	// The control plane says the table is meant to be empty: applied. With no
+	// grace period here, the two routes are retired at once.
+	table.SetRemovalGrace(0)
 	feed.Store(`{"version": "v7", "routes": [], "empty": true}`)
 	s.fetchOnce(context.Background())
 	if table.Count() != 0 || s.LastError() != nil || retired != 2 {

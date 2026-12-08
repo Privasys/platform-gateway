@@ -115,6 +115,9 @@ type Handler struct {
 	// lookup reads the live route table so a quarantine reaches
 	// keep-alive connections opened before it, not only new ones.
 	lookup func(sni string) (routetable.Route, bool)
+	// superseded says whether a connection opened for a route must stop
+	// (routetable.Table.Superseded).
+	superseded func(routetable.Route) bool
 
 	// tracker holds the in-flight requests, tunnelled WebSockets and
 	// sealed mux streams per host, so a quarantine can cut them.
@@ -155,6 +158,10 @@ type Options struct {
 	// route quarantined after the connection was opened is refused
 	// from its next request on. Nil checks the route at connect only.
 	Lookup func(sni string) (routetable.Route, bool)
+	// Superseded, when set, decides whether a connection opened for a route
+	// must stop (typically routetable.Table.Superseded). Without it, a route
+	// that differs from Lookup, or is absent from it, stops at once.
+	Superseded func(routetable.Route) bool
 	// Tracker, when set, registers open traffic per host so a route
 	// turning quarantined cuts it. Nil tracks nothing.
 	Tracker *quarantine.Tracker
@@ -224,6 +231,7 @@ func New(opts Options) *Handler {
 		proxies:      make(map[string]*upstreamProxy),
 		muxPools:     make(map[string]*gwMuxPool),
 		lookup:       opts.Lookup,
+		superseded:   opts.Superseded,
 		tracker:      opts.Tracker,
 		dial:         opts.Dial,
 	}
@@ -803,9 +811,14 @@ func (h *Handler) quarantined(route routetable.Route) bool {
 }
 
 // retired reports whether route, resolved when its connection was accepted,
-// is no longer what the live table says for its host: the host is gone, or
-// its traffic now goes somewhere else.
+// must no longer be served: its host's traffic now goes somewhere else or
+// must prove something else, or the host is gone for good. A host that is
+// only missing from the feed for a moment is still served on the connections
+// already open (routetable.Table.Superseded).
 func (h *Handler) retired(route routetable.Route) bool {
+	if h.superseded != nil {
+		return h.superseded(route)
+	}
 	if h.lookup == nil {
 		return false
 	}

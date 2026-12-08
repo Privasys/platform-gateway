@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLookup(t *testing.T) {
@@ -239,6 +240,7 @@ func TestOnQuarantine(t *testing.T) {
 // and not for a state change, a new host or an unchanged one.
 func TestOnRetired(t *testing.T) {
 	table := New()
+	table.SetRemovalGrace(0) // a host that leaves is retired at once; the grace period has its own test
 	var fired []Route
 	table.OnRetired(func(old Route) {
 		if r, ok := table.Lookup(old.SNI); ok && r.Target() == old.Target() {
@@ -296,5 +298,88 @@ func TestProxyProtocolChangeRetiresTheRoute(t *testing.T) {
 	table.Update([]Route{r}, "v2")
 	if len(retired) != 1 || retired[0].ProxyProtocol {
 		t.Fatalf("retired = %+v, want the old route without proxy_protocol", retired)
+	}
+}
+
+// A host that drops out of the feed and comes back with the same target is
+// not retired: its users' connections stay. One that stays away for the grace
+// period is retired once, by Sweep. One that comes back somewhere else is
+// retired at once.
+func TestRemovalGrace(t *testing.T) {
+	table := New()
+	now := time.Unix(1_800_000_000, 0)
+	table.now = func() time.Time { return now }
+	var fired []string
+	table.OnRetired(func(old Route) { fired = append(fired, old.SNI+"@"+old.Upstream) })
+
+	blink := Route{SNI: "blink.example.com", Upstream: "1"}
+	gone := Route{SNI: "gone.example.com", Upstream: "2"}
+	moves := Route{SNI: "moves.example.com", Upstream: "3"}
+	stays := Route{SNI: "stays.example.com", Upstream: "4"}
+	table.Update([]Route{blink, gone, moves, stays}, "v1")
+
+	// Three hosts drop out of one answer.
+	table.Update([]Route{stays}, "v2")
+	table.Sweep()
+	if len(fired) != 0 {
+		t.Fatalf("retired on the first answer without them: %v", fired)
+	}
+	for _, r := range []Route{blink, gone, moves} {
+		if _, ok := table.Lookup(r.SNI); ok {
+			t.Fatalf("%s still has a route for new connections", r.SNI)
+		}
+		if table.Superseded(r) {
+			t.Fatalf("%s: an open connection is told to stop within the grace period", r.SNI)
+		}
+	}
+	// A connection opened for another target of an absent host does stop.
+	if !table.Superseded(Route{SNI: blink.SNI, Upstream: "elsewhere"}) {
+		t.Fatal("a connection for another target of an absent host is not told to stop")
+	}
+
+	// Five seconds later one is back where it was, one is back elsewhere.
+	now = now.Add(5 * time.Second)
+	moved := moves
+	moved.Upstream = "3b"
+	table.Update([]Route{stays, blink, moved}, "v3")
+	table.Sweep()
+	if len(fired) != 1 || fired[0] != "moves.example.com@3" {
+		t.Fatalf("after the return: retired %v, want only moves.example.com@3", fired)
+	}
+	if table.Superseded(blink) || !table.Superseded(moves) || table.Superseded(moved) {
+		t.Fatalf("superseded: blink %t (want false), old moves %t (want true), new moves %t (want false)",
+			table.Superseded(blink), table.Superseded(moves), table.Superseded(moved))
+	}
+
+	// The third stays away. Syncs that change nothing only sweep.
+	now = now.Add(RemovalGrace - 6*time.Second)
+	table.Sweep()
+	if len(fired) != 1 || table.Superseded(gone) {
+		t.Fatalf("one second before the grace period ends: retired %v, superseded %t", fired, table.Superseded(gone))
+	}
+	now = now.Add(time.Second)
+	table.Sweep()
+	if len(fired) != 2 || fired[1] != "gone.example.com@2" {
+		t.Fatalf("at the end of the grace period: retired %v, want gone.example.com@2 added", fired)
+	}
+	if !table.Superseded(gone) {
+		t.Fatal("a host retired after the grace period is not superseded")
+	}
+	// Retired once.
+	now = now.Add(time.Hour)
+	table.Sweep()
+	if len(fired) != 2 {
+		t.Fatalf("retired again later: %v", fired)
+	}
+
+	// A blink that repeats starts a new grace period each time it leaves.
+	table.Update([]Route{stays, moved}, "v4")
+	now = now.Add(RemovalGrace - time.Second)
+	table.Update([]Route{stays, moved, blink}, "v5")
+	table.Update([]Route{stays, moved}, "v6")
+	now = now.Add(RemovalGrace - time.Second)
+	table.Sweep()
+	if len(fired) != 2 {
+		t.Fatalf("a second blink was counted from the first: %v", fired)
 	}
 }
