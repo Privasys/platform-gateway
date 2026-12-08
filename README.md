@@ -104,7 +104,7 @@ A route can also carry `planned`: the platform announced work on the app or its 
 |---|---|---|---|
 | `-listen` | `GATEWAY_LISTEN` | `:443` | TCP listen address for client connections |
 | `-health` | `GATEWAY_HEALTH` | `:9090` | HTTP listen address for health and metrics |
-| `-management-url` | `GATEWAY_MANAGEMENT_URL` | none | Control plane base URL (required) |
+| `-management-url` | `GATEWAY_MANAGEMENT_URL` | none | Control plane base URL (required, must be `https`) |
 | `-auth-token` | `GATEWAY_AUTH_TOKEN` | none | Bearer token for route sync |
 | `-poll-interval` | `GATEWAY_POLL_INTERVAL` | `5` (s) | Route sync polling interval |
 | `-dial-timeout` | `GATEWAY_DIAL_TIMEOUT` | `2` (s) | Timeout for connecting to an upstream |
@@ -113,12 +113,20 @@ A route can also carry `planned`: the platform announced work on the app or its 
 | `-max-conns` | `GATEWAY_MAX_CONNS` | `20000` | Concurrent client connections in total; more are closed on accept (`0` disables) |
 | `-max-conns-per-ip` | `GATEWAY_MAX_CONNS_PER_IP` | `256` | Concurrent client connections per source IPv4 address or IPv6 /64 (`0` disables) |
 | `-tls-cert`, `-tls-key` | `GATEWAY_TLS_CERT`, `GATEWAY_TLS_KEY` | none | Platform certificate and key; enable terminate mode (reloaded on SIGHUP) |
-| `-upstream-ca` | `GATEWAY_UPSTREAM_CA` | none | Optional CA bundle for the enclaves' RA-TLS chains on the terminate path |
+| `-upstream-ca` | `GATEWAY_UPSTREAM_CA` | none | CA bundle (PEM) every enclave certificate must chain to on the terminate path. Required when `-tls-cert` is set: the gateway does not start without it |
 | `-cors-origins` | `GATEWAY_CORS_ORIGINS` | none | Allowed CORS origins for terminate-mode routes (exact origins or `*.suffix`). A `*.suffix` entry never matches a tenant app under an app domain (see `-app-domains`); list such an origin exactly, or as `*.apps.<domain>` |
 | `-app-domains` | `GATEWAY_APP_DOMAINS` | none | Domains whose subdomains are tenant apps. Labels `apps` and `apps-*` below a wildcard entry are recognised without it |
 | `-tunnels` | `GATEWAY_TUNNELS` | off | Accept egress tunnels from enclaves (requires `-tls-cert`) |
 | `-direct-proxy-protocol` | `GATEWAY_DIRECT_PROXY_PROTOCOL` | | Ignored: the header is decided per route (see above) |
 | `-acme-cache`, `-acme-email`, `-acme-directory` | `GATEWAY_ACME_*` | none | Ignored. They configured per-host certificates for adopter hostnames, which the gateway no longer obtains; `-acme-cache` logs a line at start-up. |
+
+### The upstream CA bundle
+
+On the terminate path the gateway opens its own TLS connection to the enclave and accepts the enclave's certificate only when it chains to a certificate in the upstream CA bundle. The connection uses TLS 1.3 only.
+
+- Put the fleet's intermediate CA certificate in the bundle: the same anchor the client SDKs trust. One bundle per environment; a production gateway never carries a test CA, and a test gateway never carries the production one.
+- When a new intermediate CA is introduced, add it to every gateway's bundle before any enclave issues certificates from it, keep both in the bundle while enclaves on the old one remain, then remove the old one.
+- A route may also carry an attestation policy from the control plane (`expected_oids`); the gateway then requires each listed extension, with the stated value, on the enclave's certificate.
 
 ## Build
 
