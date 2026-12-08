@@ -148,6 +148,31 @@ func TestUnchangedRouteKeepsOpenSplice(t *testing.T) {
 	upstream := namedEnclave(t, "same")
 	table := routetable.New()
 	g, tracker := retireGateway(t, table)
+	route := routetable.Route{SNI: spliceTestHost, Upstream: upstream, AttestationPolicy: []byte(`{"expected_oids":{"1.2.3":"aa"}}`)}
+	table.Update([]routetable.Route{route}, "v1")
+	tc := spliceTo(t, g)
+	if got, err := ask(tc); err != nil || got != "same" {
+		t.Fatalf("%q, %v", got, err)
+	}
+
+	// Another host appears, and this one is sent again unchanged.
+	table.Update([]routetable.Route{route, {SNI: "other.apps.example.org", Upstream: upstream}}, "v2")
+
+	if got, err := ask(tc); err != nil || got != "same" {
+		t.Fatalf("after an update that moved nothing: %q, %v", got, err)
+	}
+	if n := tracker.Open(spliceTestHost); n != 1 {
+		t.Fatalf("tracked connections = %d, want 1", n)
+	}
+}
+
+// A change of attestation policy alone closes the open connections of the
+// route: they were accepted under the old policy, and the new one only means
+// something once they are gone. The client reconnects, once.
+func TestPolicyChangeCutsOpenSplice(t *testing.T) {
+	upstream := namedEnclave(t, "same")
+	table := routetable.New()
+	g, tracker := retireGateway(t, table)
 	route := routetable.Route{SNI: spliceTestHost, Upstream: upstream}
 	table.Update([]routetable.Route{route}, "v1")
 	tc := spliceTo(t, g)
@@ -155,15 +180,22 @@ func TestUnchangedRouteKeepsOpenSplice(t *testing.T) {
 		t.Fatalf("%q, %v", got, err)
 	}
 
-	// Another host appears, and this one's policy changes: neither moves it.
-	changed := route
-	changed.AttestationPolicy = []byte(`{"expected_oids":{"1.2.3":"aa"}}`)
-	table.Update([]routetable.Route{changed, {SNI: "other.apps.example.org", Upstream: upstream}}, "v2")
+	withPolicy := route
+	withPolicy.AttestationPolicy = []byte(`{"expected_oids":{"1.3.6.1.4.1.65230.4.1":"aa"}}`)
+	table.Update([]routetable.Route{withPolicy}, "v2")
+	mustBeClosed(t, tc, "after the policy change")
 
-	if got, err := ask(tc); err != nil || got != "same" {
-		t.Fatalf("after an update that moved nothing: %q, %v", got, err)
+	fresh := spliceTo(t, g)
+	if got, err := ask(fresh); err != nil || got != "same" {
+		t.Fatalf("a new connection under the new policy: %q, %v", got, err)
 	}
 	if n := tracker.Open(spliceTestHost); n != 1 {
-		t.Fatalf("tracked connections = %d, want 1", n)
+		t.Fatalf("tracked connections = %d, want only the new one", n)
+	}
+
+	// The same policy sent again closes nothing.
+	table.Update([]routetable.Route{withPolicy, {SNI: "other.apps.example.org", Upstream: upstream}}, "v3")
+	if got, err := ask(fresh); err != nil || got != "same" {
+		t.Fatalf("after the same policy again: %q, %v", got, err)
 	}
 }

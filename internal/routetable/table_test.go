@@ -235,13 +235,13 @@ func TestOnQuarantine(t *testing.T) {
 }
 
 // TestOnRetired checks that the hook fires, after the swap, with the OLD
-// route of every host that left the table or moved upstream, and not for a
-// policy or state change, a new host or an unchanged one.
+// route of every host that left the table, moved upstream or changed policy,
+// and not for a state change, a new host or an unchanged one.
 func TestOnRetired(t *testing.T) {
 	table := New()
 	var fired []Route
 	table.OnRetired(func(old Route) {
-		if r, ok := table.Lookup(old.SNI); ok && r.Upstream == old.Upstream && r.UpstreamName() == old.UpstreamName() {
+		if r, ok := table.Lookup(old.SNI); ok && r.Target() == old.Target() {
 			t.Errorf("hook for %q ran before the swap", old.SNI)
 		}
 		fired = append(fired, old)
@@ -253,12 +253,14 @@ func TestOnRetired(t *testing.T) {
 		{SNI: "alias.example.com", Upstream: "3", Canonical: "x.apps.example.com"},
 		{SNI: "policy.example.com", Upstream: "4"},
 		{SNI: "same.example.com", Upstream: "5"},
+		{SNI: "state.example.com", Upstream: "7"},
 	}, "v1")
 	table.Update([]Route{
 		{SNI: "moved.example.com", Upstream: "2b"},
 		{SNI: "alias.example.com", Upstream: "3", Canonical: "y.apps.example.com"},
-		{SNI: "policy.example.com", Upstream: "4", AttestationPolicy: []byte(`{}`), State: StateQuarantined},
+		{SNI: "policy.example.com", Upstream: "4", AttestationPolicy: []byte(`{"expected_oids":{"1.2.3":"aa"}}`)},
 		{SNI: "same.example.com", Upstream: "5"},
+		{SNI: "state.example.com", Upstream: "7", State: StateQuarantined},
 		{SNI: "new.example.com", Upstream: "6"},
 	}, "v2")
 
@@ -267,9 +269,10 @@ func TestOnRetired(t *testing.T) {
 		got[r.SNI] = r.Upstream + "|" + r.UpstreamName()
 	}
 	want := map[string]string{
-		"gone.example.com":  "1|gone.example.com",
-		"moved.example.com": "2|moved.example.com",
-		"alias.example.com": "3|x.apps.example.com",
+		"gone.example.com":   "1|gone.example.com",
+		"moved.example.com":  "2|moved.example.com",
+		"alias.example.com":  "3|x.apps.example.com",
+		"policy.example.com": "4|policy.example.com",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("fired = %v, want %v", got, want)

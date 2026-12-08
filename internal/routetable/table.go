@@ -102,16 +102,19 @@ func (r Route) UpstreamName() string {
 	return r.SNI
 }
 
-// Target says where a route sends its traffic and how: the upstream, the name
-// the enclave answers to, the mode and whether a PROXY header precedes it.
+// Target says where a route sends its traffic, how, and what the enclave
+// there must prove: the upstream, the name the enclave answers to, the mode,
+// whether a PROXY header precedes the traffic, and the attestation policy.
 // Two routes with the same Target are served the same way; a connection opened
-// for one Target must never outlive a change to another.
+// for one Target must never outlive a change to another. That includes a
+// change of policy alone: a connection verified under the old policy says
+// nothing about the new one.
 func (r Route) Target() string {
 	pp := "0"
 	if r.ProxyProtocol {
 		pp = "1"
 	}
-	return r.Upstream + "|" + r.UpstreamName() + "|" + r.Mode + "|" + pp
+	return r.Upstream + "|" + r.UpstreamName() + "|" + r.Mode + "|" + pp + "|" + string(r.AttestationPolicy)
 }
 
 // StateQuarantined marks a route whose enclave is withdrawn from service.
@@ -143,11 +146,10 @@ func (t *Table) OnQuarantine(fn func(host string)) {
 }
 
 // OnRetired sets fn to be called, after the new table is in place, with
-// every route an Update retires: its host left the table, or it now points
-// at another upstream, upstream name or mode (its Target changed). It lets the
-// gateway close the connections it holds for the old route and drop whatever
-// it cached for the old route (pooled connections, verifiers). A policy
-// change alone retires nothing: the caches handle that lazily. fn must not
+// every route an Update retires: its host left the table, or its Target
+// changed (another upstream, upstream name, mode or attestation policy). It
+// lets the gateway close the connections it holds for the old route and drop
+// whatever it cached for it (pooled connections, verifiers). fn must not
 // block for long: it runs on the updating goroutine.
 func (t *Table) OnRetired(fn func(old Route)) {
 	t.onRetired.Store(&fn)
