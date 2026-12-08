@@ -388,7 +388,7 @@ func (g *Gateway) handleConn(clientConn net.Conn) {
 	// Track the splice so a quarantine can cut it, then look the route up
 	// again: a quarantine that landed while we dialed is caught here, one
 	// that lands later cuts the connection through the tracker.
-	release := g.tracker.Track(hostname, quarantine.KindSplice, func() {
+	release := g.tracker.TrackTarget(hostname, route.Target(), quarantine.KindSplice, func() {
 		clientConn.Close()
 		backendConn.Close()
 	})
@@ -398,6 +398,16 @@ func (g *Gateway) handleConn(clientConn net.Conn) {
 		log.Printf("refused splice for %q from %s: route quarantined while dialing", hostname, clientConn.RemoteAddr())
 		clientConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		_ = quarantine.WriteTLSAlert(clientConn)
+		return
+	}
+
+	// The same for a route that left the table or moved elsewhere while we
+	// dialed: this connection was opened for the old place and must not
+	// carry anything there. A move that lands later cuts it through the
+	// tracker. The client reconnects and reaches the new place.
+	if live, ok := g.table.Lookup(hostname); !ok || live.Target() != route.Target() {
+		connErrors.WithLabelValues("route_retired").Inc()
+		log.Printf("closed splice for %q from %s: route changed while dialing", hostname, clientConn.RemoteAddr())
 		return
 	}
 

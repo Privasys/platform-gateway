@@ -373,7 +373,7 @@ func (h *Handler) serveHTTP(tlsConn *tls.Conn, route routetable.Route, rp *httpu
 		// (the proxied request, or the tunnel of an upgraded WebSocket).
 		ctx, cancelReq := context.WithCancel(req.Context())
 		req = req.WithContext(ctx)
-		release := h.tracker.Track(route.SNI, kind, func() {
+		release := h.tracker.TrackTarget(route.SNI, route.Target(), kind, func() {
 			cancelReq()
 			tlsConn.NetConn().Close()
 		})
@@ -381,6 +381,17 @@ func (h *Handler) serveHTTP(tlsConn *tls.Conn, route routetable.Route, rp *httpu
 			release()
 			cancelReq()
 			h.refuseQuarantined(tlsConn, req, route)
+			return
+		}
+
+		// The route left the table or moved elsewhere since this connection
+		// was accepted: the request must not go to the old place. Close the
+		// connection; the client reconnects and is routed afresh. A move that
+		// lands while the request runs cuts it through the tracker.
+		if h.retired(route) {
+			release()
+			cancelReq()
+			log.Printf("terminate: closed connection for %q: route changed", route.SNI)
 			return
 		}
 
@@ -789,6 +800,17 @@ func (h *Handler) quarantined(route routetable.Route) bool {
 	}
 	live, ok := h.lookup(route.SNI)
 	return ok && live.Quarantined()
+}
+
+// retired reports whether route, resolved when its connection was accepted,
+// is no longer what the live table says for its host: the host is gone, or
+// its traffic now goes somewhere else.
+func (h *Handler) retired(route routetable.Route) bool {
+	if h.lookup == nil {
+		return false
+	}
+	live, ok := h.lookup(route.SNI)
+	return !ok || live.Target() != route.Target()
 }
 
 // plannedWork is the work announced on route in the live table, which a

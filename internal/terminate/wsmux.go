@@ -250,13 +250,22 @@ func (h *Handler) serveSealedWSMux(w *connResponseWriter, req *http.Request, rou
 		_ = mc.writeFrame(muxTypeClose, p.sessionID, p.streamID, encodeMuxClose(websocket.StatusTryAgainLater, ""))
 		st.finish(websocket.StatusTryAgainLater, "enclave quarantined")
 	}
-	release := h.tracker.Track(route.SNI, quarantine.KindSealedWS, closeQuarantined)
+	release := h.tracker.TrackTarget(route.SNI, route.Target(), quarantine.KindSealedWS, closeQuarantined)
 	defer release()
 	if h.quarantined(route) {
 		quarantine.Refused(route.SNI, quarantine.ModeTerminate)
 		log.Printf("terminate: refused sealed WebSocket for %q: route quarantined", route.SNI)
 		st.finish(websocket.StatusTryAgainLater, "enclave quarantined")
 		muxStreamsTotal.WithLabelValues("quarantined").Inc()
+		return
+	}
+
+	// The same when the route left the table or moved elsewhere: this stream
+	// must not be opened at the old place. The browser reconnects.
+	if h.retired(route) {
+		log.Printf("terminate: refused sealed WebSocket for %q: route changed", route.SNI)
+		st.finish(websocket.StatusTryAgainLater, "route changed")
+		muxStreamsTotal.WithLabelValues("retired").Inc()
 		return
 	}
 

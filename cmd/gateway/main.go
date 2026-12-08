@@ -70,6 +70,7 @@ func main() {
 	// Optional terminate-mode handler. Enabled when wildcard cert paths
 	// are configured. Reloads on SIGHUP via certloader's signal handler.
 	var terminator proxy.Terminator
+	var forget func(routetable.Route)
 	if cfg.TLSCertPath != "" {
 		loader, err := certloader.New(cfg.TLSCertPath, cfg.TLSKeyPath)
 		if err != nil {
@@ -106,10 +107,8 @@ func main() {
 			Tracker:      tracker,
 			Dial:         dialer.DialUpstream,
 		})
-		// A route that leaves the table or moves upstream takes its cached
-		// proxy and mux pool with it, instead of staying for the process life.
-		table.OnRetired(th.Forget)
 		terminator = th
+		forget = th.Forget
 		if cfg.Tunnels {
 			tunnelAcceptor = tunnel.NewAcceptor(resolver.TLSConfig(),
 				tunnel.NewMgmtAuthorizer(cfg.ManagementURL, cfg.AuthToken), tunnels)
@@ -119,6 +118,18 @@ func main() {
 	} else {
 		log.Printf("terminate mode disabled (no -tls-cert configured); every connection will be spliced")
 	}
+
+	// A route that leaves the table or moves elsewhere takes its open
+	// connections with it, spliced and terminated alike: a client that keeps
+	// a connection open must not go on reaching the place its host has moved
+	// away from. Then the terminate handler drops what it cached for the old
+	// route (proxy, pooled connections).
+	table.OnRetired(func(old routetable.Route) {
+		tracker.CutRetired(old.SNI, old.Target())
+		if forget != nil {
+			forget(old)
+		}
+	})
 
 	// L4 gateway
 	gw := proxy.New(table, cfg.ListenAddr, cfg.DialTimeout, cfg.IdleTimeout, cfg.BufferSize, terminator)

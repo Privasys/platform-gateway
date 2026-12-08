@@ -40,6 +40,9 @@ type Tracker struct {
 }
 
 type tracked struct {
+	// target is the route target the traffic was opened for (Route.Target),
+	// or "" when the caller did not say.
+	target string
 	kind  string
 	close func()
 }
@@ -53,6 +56,18 @@ func NewTracker() *Tracker {
 // tear it down and may block (it runs on its own goroutine). The returned
 // release removes the entry and must be called when the traffic ends.
 func (t *Tracker) Track(host, kind string, closeFn func()) (release func()) {
+	return t.TrackTarget(host, "", kind, closeFn)
+}
+
+// TrackTarget is Track for traffic opened for one route target
+// (routetable.Route.Target), so that CutRetired closes it when the host's
+// route moves to another target and leaves traffic of the new target alone.
+//
+// Callers must compare the live route's target with theirs after TrackTarget
+// returns: CutRetired runs after the table swap, so traffic registered after
+// the cut sees the new route on that check, and traffic registered before is
+// cut.
+func (t *Tracker) TrackTarget(host, target, kind string, closeFn func()) (release func()) {
 	if t == nil {
 		return func() {}
 	}
@@ -65,7 +80,7 @@ func (t *Tracker) Track(host, kind string, closeFn func()) (release func()) {
 		m = make(map[uint64]tracked)
 		t.hosts[host] = m
 	}
-	m[id] = tracked{kind: kind, close: closeFn}
+	m[id] = tracked{target: target, kind: kind, close: closeFn}
 	t.mu.Unlock()
 
 	var once sync.Once
@@ -116,4 +131,46 @@ func (t *Tracker) CutHost(host string) int {
 		log.Printf("route %q quarantined: cut %d open (%v)", host, len(m), byKind)
 	}
 	return len(m)
+}
+
+var retiredCuts = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "gateway_retired_cuts_total",
+	Help: "Open connections and streams closed because their host's route left the table or moved to another upstream, by host and kind",
+}, []string{"host", "mode"})
+
+// CutRetired closes what is open to host for the given route target, after
+// the host's route left the table or moved to another target, and returns how
+// many entries it cut. Traffic already opened for the new target stays.
+// Traffic registered without a target is cut as well: when in doubt, a
+// connection must not keep reaching the place a host has moved away from.
+// The close functions run asynchronously, as in CutHost.
+func (t *Tracker) CutRetired(host, target string) int {
+	if t == nil {
+		return 0
+	}
+	host = strings.ToLower(host)
+	var cut []tracked
+	t.mu.Lock()
+	m := t.hosts[host]
+	for id, e := range m {
+		if e.target == target || e.target == "" {
+			cut = append(cut, e)
+			delete(m, id)
+		}
+	}
+	if m != nil && len(m) == 0 {
+		delete(t.hosts, host)
+	}
+	t.mu.Unlock()
+
+	byKind := make(map[string]int)
+	for _, e := range cut {
+		byKind[e.kind]++
+		retiredCuts.WithLabelValues(host, e.kind).Inc()
+		go e.close()
+	}
+	if len(cut) > 0 {
+		log.Printf("route %q retired: cut %d open (%v)", host, len(cut), byKind)
+	}
+	return len(cut)
 }
