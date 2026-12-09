@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Privasys/platform-gateway/internal/maintenance"
 	"github.com/Privasys/platform-gateway/internal/quarantine"
 	"github.com/Privasys/platform-gateway/internal/routetable"
 	"github.com/Privasys/platform-gateway/internal/sni"
@@ -369,6 +370,17 @@ func (g *Gateway) handleConn(clientConn net.Conn) {
 	if route.Quarantined() {
 		quarantine.Refused(hostname, quarantine.ModeSplice)
 		log.Printf("refused splice for %q from %s: route quarantined", hostname, clientConn.RemoteAddr())
+		clientConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_ = quarantine.WriteTLSAlert(clientConn)
+		return
+	}
+
+	// An app between two deployments is not dialed either. As for a
+	// quarantine, the TLS session would be the enclave's, so the only answer
+	// here is a fatal alert; an attested client tries again.
+	if route.MaintenanceNow(time.Now()) != nil {
+		maintenance.Answered(hostname, quarantine.ModeSplice)
+		log.Printf("refused splice for %q from %s: app in maintenance", hostname, clientConn.RemoteAddr())
 		clientConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		_ = quarantine.WriteTLSAlert(clientConn)
 		return

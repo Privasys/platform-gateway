@@ -383,3 +383,54 @@ func TestRemovalGrace(t *testing.T) {
 		t.Fatalf("a second blink was counted from the first: %v", fired)
 	}
 }
+
+// A route is in maintenance only with the state, a notice, an end in the
+// future and within the cap, and never on a directly served name. Entering or
+// leaving maintenance is not a change of target: it closes no connection.
+func TestMaintenanceNow(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	notice := func(d time.Duration) *Maintenance {
+		return &Maintenance{Until: now.Add(d), App: "Shop", Message: "back soon"}
+	}
+	base := Route{SNI: "shop.apps.example.com", Upstream: "1"}
+	for name, tc := range map[string]struct {
+		route Route
+		want  bool
+	}{
+		"in maintenance":              {Route{SNI: base.SNI, Upstream: "1", State: StateMaintenance, Maintenance: notice(10 * time.Minute)}, true},
+		"at the cap":                  {Route{SNI: base.SNI, Upstream: "1", State: StateMaintenance, Maintenance: notice(MaintenanceCap)}, true},
+		"beyond the cap":              {Route{SNI: base.SNI, Upstream: "1", State: StateMaintenance, Maintenance: notice(MaintenanceCap + time.Second)}, false},
+		"ended":                       {Route{SNI: base.SNI, Upstream: "1", State: StateMaintenance, Maintenance: notice(0)}, false},
+		"state without a notice":      {Route{SNI: base.SNI, Upstream: "1", State: StateMaintenance}, false},
+		"notice without the state":    {Route{SNI: base.SNI, Upstream: "1", Maintenance: notice(10 * time.Minute)}, false},
+		"quarantined with a notice":   {Route{SNI: base.SNI, Upstream: "1", State: StateQuarantined, Maintenance: notice(10 * time.Minute)}, false},
+		"directly served name":        {Route{SNI: "shop.example.com", Upstream: "1", Canonical: base.SNI, Mode: ModeDirect, State: StateMaintenance, Maintenance: notice(10 * time.Minute)}, false},
+		"direct, certificate pending": {Route{SNI: "shop.example.com", Upstream: "1", Canonical: base.SNI, Mode: ModeDirectPending, State: StateMaintenance, Maintenance: notice(10 * time.Minute)}, false},
+	} {
+		if got := tc.route.MaintenanceNow(now) != nil; got != tc.want {
+			t.Errorf("%s: in maintenance = %t, want %t", name, got, tc.want)
+		}
+	}
+
+	inMaintenance := base
+	inMaintenance.State, inMaintenance.Maintenance = StateMaintenance, notice(10*time.Minute)
+	if inMaintenance.Target() != base.Target() {
+		t.Error("maintenance changes the route's target: it would close the open connections")
+	}
+	other := inMaintenance
+	other.Maintenance = &Maintenance{Until: now.Add(10 * time.Minute), App: "Shop", Message: "another text"}
+	v := []string{ComputeVersion([]Route{base}), ComputeVersion([]Route{inMaintenance}), ComputeVersion([]Route{other})}
+	if v[0] == v[1] || v[1] == v[2] {
+		t.Errorf("the table version does not follow the maintenance state and its notice: %v", v)
+	}
+
+	table := New()
+	fired := 0
+	table.OnRetired(func(Route) { fired++ })
+	table.Update([]Route{base}, "v1")
+	table.Update([]Route{inMaintenance}, "v2")
+	table.Update([]Route{base}, "v3")
+	if fired != 0 {
+		t.Errorf("entering and leaving maintenance retired %d routes", fired)
+	}
+}

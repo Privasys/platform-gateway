@@ -58,6 +58,9 @@ type Route struct {
 	// Planned is the work the platform announced on the app or its host. It
 	// changes only what the gateway answers when the app cannot be reached.
 	Planned *PlannedWork `json:"planned,omitempty"`
+	// Maintenance goes with State "maintenance": the notice the gateway shows
+	// in place of the app while it is being deployed.
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
 }
 
 // PlannedWork is announced work on a route's app.
@@ -116,6 +119,42 @@ func (r Route) Target() string {
 		pp = "1"
 	}
 	return r.Upstream + "|" + r.UpstreamName() + "|" + r.Mode + "|" + pp + "|" + string(r.AttestationPolicy)
+}
+
+// StateMaintenance marks a route whose app is between two deployments. The
+// gateway answers for it itself and opens no connection to the enclave.
+const StateMaintenance = "maintenance"
+
+// MaintenanceCap is the longest a maintenance notice may still have to run.
+// The control plane sets "until" at most this far ahead; one that reaches
+// further is not honoured, so a wrong date cannot keep an app behind a notice.
+const MaintenanceCap = 30 * time.Minute
+
+// Maintenance is the notice of a route in maintenance.
+type Maintenance struct {
+	// Until is when the notice ends at the latest.
+	Until time.Time `json:"until"`
+	// App is the app's display name and Message the text its owner wrote for
+	// the occasion. Both are set by the app's owner: they are shown as plain
+	// text and never trusted as markup.
+	App     string `json:"app,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// MaintenanceNow is the notice to show for the route at this moment, or nil:
+// the route is in maintenance, carries a notice, and the notice ends in the
+// future and within MaintenanceCap. Anything else is served as usual. A
+// directly served name (the enclave holds its TLS) is never in maintenance
+// here: the gateway has no TLS session to answer on.
+func (r Route) MaintenanceNow(now time.Time) *Maintenance {
+	if r.State != StateMaintenance || r.Maintenance == nil || r.IsDirect() || r.IsDirectPending() {
+		return nil
+	}
+	left := r.Maintenance.Until.Sub(now)
+	if left <= 0 || left > MaintenanceCap {
+		return nil
+	}
+	return r.Maintenance
 }
 
 // StateQuarantined marks a route whose enclave is withdrawn from service.
@@ -392,6 +431,9 @@ func ComputeVersion(routes []Route) string {
 		}
 		if r.Planned != nil {
 			fmt.Fprintf(h, "\x00planned=%d", r.Planned.Until.Unix())
+		}
+		if r.Maintenance != nil {
+			fmt.Fprintf(h, "\x00maintenance=%d\x00%s\x00%s", r.Maintenance.Until.Unix(), r.Maintenance.App, r.Maintenance.Message)
 		}
 		h.Write([]byte("\n"))
 	}

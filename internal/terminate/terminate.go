@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Privasys/platform-gateway/internal/maintenance"
 	"github.com/Privasys/platform-gateway/internal/planned"
 	"github.com/Privasys/platform-gateway/internal/quarantine"
 	"github.com/Privasys/platform-gateway/internal/routetable"
@@ -351,6 +352,20 @@ func (h *Handler) serveHTTP(tlsConn *tls.Conn, route routetable.Route, rp *httpu
 		if req.Method == http.MethodOptions && h.isAllowedOrigin(req.Header.Get("Origin")) {
 			writeCORSPreflight(tlsConn, req)
 			continue
+		}
+
+		// App between two deployments: the gateway answers itself, sealed
+		// WebSocket upgrades included, and opens nothing to the enclave, so
+		// the route's attestation policy is never tried against an enclave
+		// that is half deployed. The connection is closed after the answer;
+		// the page reloads on a new one.
+		if m := h.maintenance(route); m != nil {
+			maintenance.Answered(route.SNI, quarantine.ModeTerminate)
+			w := newConnResponseWriter(tlsConn, br)
+			w.Header().Set("Connection", "close")
+			maintenance.Write(w, req, m, h.corsRefusalHeaders(req))
+			w.flushClose(req)
+			return
 		}
 
 		// Quarantined route: refuse every request, sealed WebSocket
@@ -824,6 +839,34 @@ func (h *Handler) retired(route routetable.Route) bool {
 	}
 	live, ok := h.lookup(route.SNI)
 	return !ok || live.Target() != route.Target()
+}
+
+// maintenance is the notice to show for route according to the live table,
+// which a connection accepted before the deployment began does not carry.
+func (h *Handler) maintenance(route routetable.Route) *routetable.Maintenance {
+	if h.lookup != nil {
+		live, ok := h.lookup(route.SNI)
+		if !ok {
+			return nil
+		}
+		route = live
+	}
+	return route.MaintenanceNow(time.Now())
+}
+
+// corsRefusalHeaders lets a cross-origin SDK of an allowed origin read an
+// answer the gateway gives itself.
+func (h *Handler) corsRefusalHeaders(req *http.Request) http.Header {
+	origin := req.Header.Get("Origin")
+	if origin == "" || !h.isAllowedOrigin(origin) {
+		return nil
+	}
+	extra := http.Header{}
+	extra.Set("Access-Control-Allow-Origin", origin)
+	extra.Set("Access-Control-Allow-Credentials", "true")
+	extra.Set("Access-Control-Expose-Headers", "Retry-After")
+	extra.Set("Vary", "Origin")
+	return extra
 }
 
 // plannedWork is the work announced on route in the live table, which a

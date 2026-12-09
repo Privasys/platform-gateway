@@ -64,7 +64,8 @@ The gateway polls the control plane's `GET /api/v1/internal/routes` (`-poll-inte
 | `sni` | The hostname. |
 | `upstream` | `host:port`, or `tunnel:<enclave id>` for a tunnel-connected enclave. |
 | `attestation_policy` | What the terminate path verifies on its RA-TLS connection to the enclave. |
-| `state` | `quarantined`, or absent (active). |
+| `state` | `quarantined`, `maintenance`, or absent (active). |
+| `maintenance` | With state `maintenance`: `{"until": <time>, "app": <display name>, "message": <text>}`. The gateway answers for the app itself until then (see below). |
 | `canonical` | On an adopter hostname: the app's platform hostname. |
 | `mode` | On an adopter hostname: `direct` or `direct-pending`. |
 | `proxy_protocol` | On a direct route: send a PROXY protocol v2 header (see above). |
@@ -72,6 +73,8 @@ The gateway polls the control plane's `GET /api/v1/internal/routes` (`-poll-inte
 A change of upstream, canonical name, mode, `proxy_protocol` or `attestation_policy` retires the route at once: the connections open for it are closed, spliced and terminated alike, and its cached proxy and connection pools are dropped. Clients reconnect and are routed afresh. A route that is no longer in the answer gets no new connection from then on, and is retired once it has been missing for 30 seconds; if it is back before that with nothing changed, its open connections are left alone.
 
 An answer with no routes is not applied over a table that has some, unless it carries `"empty": true`: the table is kept, the refusal is logged and counted (`gateway_sync_empty_refused_total`).
+
+A platform hostname in state `maintenance` (an app between two deployments) is answered by the gateway itself: a page for a navigation, a JSON 503 otherwise, both with `Retry-After` and `Cache-Control: no-store`, and no connection is opened to the enclave. The app's name and the message are its owner's words: they are shown as plain text, never as markup or links, on a page that allows no script. The notice is honoured only while `until` is in the future and at most 30 minutes ahead. Entering or leaving maintenance closes no open connection. An attested (`privasys-ratls/1`) connection is refused for the duration; a directly served name is not affected.
 
 ### Route States
 
