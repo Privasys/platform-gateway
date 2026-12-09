@@ -65,7 +65,7 @@ p{margin:0 0 .75rem;color:#555}
 @media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f5f5f5}p{color:#b0b0b0}}
 </style></head>
 <body><main><h1>Maintenance in progress</h1>
-<p>{{if .App}}{{.App}}{{else}}This app{{end}} is being updated and will be back shortly. {{.Expected}}</p>
+<p>{{if .App}}{{.App}}{{else}}This app{{end}} is being updated and will be back shortly.</p>
 {{if .Message}}<p class="from">Maintenance notice from the platform, with a message from this app's owner:</p>
 <p class="notice">{{.Message}}</p>{{end}}
 <p>This page reloads on its own.</p>
@@ -100,6 +100,9 @@ func plain(s string, max int, newlines bool) string {
 }
 
 // answer renders the body and content type for a request with this Accept.
+// The page states no time: "until" is the longest the notice may run, not an
+// estimate, and a deployment usually takes under a minute. The JSON answer
+// carries it as expected_until for a client that wants the bound.
 func answer(accept string, m *routetable.Maintenance) (contentType string, body []byte) {
 	until := m.Until.UTC()
 	app, message := plain(m.App, maxAppRunes, false), plain(m.Message, maxMessageRunes, true)
@@ -107,7 +110,6 @@ func answer(accept string, m *routetable.Maintenance) (contentType string, body 
 		var b bytes.Buffer
 		if err := page.Execute(&b, map[string]any{
 			"Refresh": retryAfterSeconds, "App": app, "Message": message,
-			"Expected": "It is expected back by " + until.Format("15:04") + " UTC at the latest.",
 		}); err == nil {
 			return "text/html; charset=utf-8", b.Bytes()
 		}

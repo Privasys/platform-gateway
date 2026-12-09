@@ -48,7 +48,7 @@ func TestPageShowsOwnerTextAsPlainText(t *testing.T) {
 		"https://evil.example/login",
 		"Back soon.\n",
 		"Maintenance notice from the platform, with a message from this app's owner:",
-		"10:30 UTC",
+		"is being updated and will be back shortly.</p>",
 	} {
 		if !strings.Contains(body, shown) {
 			t.Errorf("the page lacks %q:\n%s", shown, body)
@@ -160,5 +160,21 @@ func TestOwnerTextIsNeverExpanded(t *testing.T) {
 	}
 	if got["owner_notice"] != tricky {
 		t.Errorf("JSON notice = %q, want the text unchanged", got["owner_notice"])
+	}
+}
+
+// The page states no time: the notice's end is a cap, not an estimate, and
+// printing it would make a short deployment read as a long outage.
+func TestPageStatesNoTime(t *testing.T) {
+	m := &routetable.Maintenance{Until: time.Date(2026, 12, 9, 2, 8, 0, 0, time.UTC), App: "Shop"}
+	page := write(t, "text/html", http.MethodGet, m, nil).Body.String()
+	for _, s := range []string{"02:08", "UTC", "expected back", "at the latest"} {
+		if strings.Contains(page, s) {
+			t.Errorf("the page contains %q:\n%s", s, page)
+		}
+	}
+	var got map[string]string
+	if err := json.Unmarshal(write(t, "application/json", http.MethodGet, m, nil).Body.Bytes(), &got); err != nil || got["expected_until"] != "2026-12-09T02:08:00Z" {
+		t.Errorf("JSON: %v, %v", got, err)
 	}
 }
