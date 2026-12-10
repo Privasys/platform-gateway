@@ -346,6 +346,7 @@ func (g *Gateway) handleConn(clientConn net.Conn) {
 	//     so they see the LE wildcard cert and the gateway opens an internal
 	//     RA-TLS connection to the enclave on their behalf.
 	ratlsCapable := sni.HasALPN(alpns, "privasys-ratls/1")
+	countOffer(buf[:n], ratlsCapable)
 	// An adopter hostname is served in direct mode only: TLS ends in the
 	// enclave, which holds its own certificate for the name, so every
 	// connection is spliced and the terminator never sees it. While the

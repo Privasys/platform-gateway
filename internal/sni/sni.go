@@ -197,3 +197,77 @@ func parseSNIExtension(data []byte) (string, error) {
 
 	return "", ErrNoSNI
 }
+
+// X25519MLKEM768 is the hybrid post-quantum key-exchange group
+// (draft-ietf-tls-ecdhe-mlkem), as it appears in supported_groups.
+const X25519MLKEM768 = 0x11EC
+
+// OffersGroup reports whether a ClientHello lists the given key-exchange
+// group in its supported_groups extension (RFC 8446 section 4.2.7). It
+// expects a hello that ParseClientHello has accepted, and answers false for
+// anything it cannot read: it is used for counting, never for routing.
+func OffersGroup(buf []byte, group uint16) bool {
+	if len(buf) < 5 || buf[0] != 0x16 {
+		return false
+	}
+	recordLen := int(buf[3])<<8 | int(buf[4])
+	if len(buf) < 5+recordLen || recordLen < 4 || buf[5] != 0x01 {
+		return false
+	}
+	data := buf[5 : 5+recordLen]
+	hsLen := int(data[1])<<16 | int(data[2])<<8 | int(data[3])
+	if len(data) < 4+hsLen {
+		return false
+	}
+	data = data[4 : 4+hsLen]
+
+	// version(2) + random(32), then session id, cipher suites, compression.
+	pos := 34
+	if pos >= len(data) {
+		return false
+	}
+	pos += 1 + int(data[pos])
+	if pos+2 > len(data) {
+		return false
+	}
+	pos += 2 + (int(data[pos])<<8 | int(data[pos+1]))
+	if pos >= len(data) {
+		return false
+	}
+	pos += 1 + int(data[pos])
+	if pos+2 > len(data) {
+		return false
+	}
+	end := pos + 2 + (int(data[pos])<<8 | int(data[pos+1]))
+	pos += 2
+	if end > len(data) {
+		return false
+	}
+
+	for pos+4 <= end {
+		extType := int(data[pos])<<8 | int(data[pos+1])
+		extLen := int(data[pos+2])<<8 | int(data[pos+3])
+		pos += 4
+		if pos+extLen > end {
+			return false
+		}
+		if extType == 0x000a { // supported_groups
+			ext := data[pos : pos+extLen]
+			if len(ext) < 2 {
+				return false
+			}
+			listLen := int(ext[0])<<8 | int(ext[1])
+			if 2+listLen > len(ext) {
+				return false
+			}
+			for i := 2; i+2 <= 2+listLen; i += 2 {
+				if uint16(ext[i])<<8|uint16(ext[i+1]) == group {
+					return true
+				}
+			}
+			return false
+		}
+		pos += extLen
+	}
+	return false
+}
