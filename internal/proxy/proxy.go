@@ -171,6 +171,7 @@ func selfSignedTLSConfig() (*tls.Config, error) {
 		return nil, err
 	}
 	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
 		Certificates: []tls.Certificate{{
 			Certificate: [][]byte{certDER},
 			PrivateKey:  key,
