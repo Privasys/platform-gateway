@@ -59,10 +59,12 @@ var (
 //
 //   - terminate: when no `privasys-ratls/1` ALPN is offered AND a
 //     terminator (LE wildcard cert) is configured, the gateway terminates
-//     inbound TLS, opens an internal RA-TLS connection to the upstream
-//     (verifying the enclave's quote per the per-route attestation
-//     policy), and reverse-proxies HTTP. This lets browsers (which cannot
-//     verify RA-TLS) reach enclave apps via the session-relay flow.
+//     inbound TLS, opens an internal TLS connection to the upstream
+//     (checking the enclave leaf's chain to the Privasys CA and the OID
+//     values of the per-route attestation policy; it does NOT verify the
+//     enclave's quote), and reverse-proxies HTTP. This lets browsers (which
+//     cannot verify RA-TLS) reach enclave apps via the session-relay flow;
+//     their end-to-end check is the client's own attestation.
 //
 // If the terminator is not configured the gateway falls back to splice for
 // every connection.
