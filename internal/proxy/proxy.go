@@ -364,6 +364,18 @@ func (g *Gateway) handleConn(clientConn net.Conn) {
 		return
 	}
 	if !direct && !ratlsCapable && g.terminator != nil {
+		// An enclave manager's hostname is never terminated: its traffic
+		// carries operator bearers, which only the enclave may read. A client
+		// without the RA-TLS ALPN is refused rather than served by the
+		// terminator.
+		if isManagerHostname(hostname) {
+			connErrors.WithLabelValues("manager_not_ratls").Inc()
+			log.Printf("refused terminate for manager host %q from %s: no %s ALPN", hostname, clientConn.RemoteAddr(), "privasys-ratls/1")
+			clientConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_ = quarantine.WriteTLSAlert(clientConn)
+			return
+		}
+		log.Printf("terminate %q from %s", hostname, clientConn.RemoteAddr())
 		g.terminator.Handle(clientConn, buf[:n], route)
 		return
 	}
@@ -584,4 +596,12 @@ func (g *Gateway) Drain() {
 		g.listener.Close()
 	}
 	g.waitDrained()
+}
+
+// isManagerHostname reports whether a hostname is an enclave manager's: its
+// first DNS label ends in "-mgr" (e.g. imperial-london-1-mgr.apps.privasys.org,
+// the hostname a tunnelled enclave's manager is reached at).
+func isManagerHostname(hostname string) bool {
+	first, _, _ := strings.Cut(strings.ToLower(strings.TrimSuffix(hostname, ".")), ".")
+	return strings.HasSuffix(first, "-mgr")
 }
