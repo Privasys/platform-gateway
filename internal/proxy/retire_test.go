@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,5 +236,96 @@ func TestRouteBlinkKeepsOpenSplice(t *testing.T) {
 	}
 	if n := tracker.Open(spliceTestHost); n != 1 {
 		t.Fatalf("tracked connections = %d, want 1", n)
+	}
+}
+
+// countingEnclave is a TLS server that counts the 4-byte messages it
+// receives and answers each with "ok.."; received reports the count.
+func countingEnclave(t *testing.T) (addr string, received func() int64) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var n atomic.Int64
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 4)
+				for {
+					if _, err := io.ReadFull(c, buf); err != nil {
+						return
+					}
+					n.Add(1)
+					if _, err := c.Write([]byte("ok..")); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), n.Load
+}
+
+// Once a route update that moves a host has returned, nothing a client
+// writes on its old connection reaches the place the host has left, not even
+// a message written at once. Without a move the same message arrives.
+func TestRouteMoveStopsForwardingBeforeUpdateReturns(t *testing.T) {
+	const trials = 256
+	settle := 10 * time.Millisecond
+
+	for _, move := range []bool{true, false} {
+		oldAddr, received := countingEnclave(t)
+		newAddr, _ := countingEnclave(t)
+		for i := 0; i < trials; i++ {
+			table := routetable.New()
+			g, _ := retireGateway(t, table)
+			table.Update([]routetable.Route{{SNI: spliceTestHost, Upstream: oldAddr}}, "v1")
+			tc := spliceTo(t, g)
+			if got, err := ask(tc); err != nil || got != "ok.." {
+				t.Fatalf("trial %d before the update: %q, %v", i, got, err)
+			}
+			before := received()
+
+			if move {
+				table.Update([]routetable.Route{{SNI: spliceTestHost, Upstream: newAddr}}, "v2")
+			} else {
+				table.Update([]routetable.Route{{SNI: spliceTestHost, Upstream: oldAddr}, {SNI: "other.apps.example.org", Upstream: newAddr}}, "v2")
+			}
+			// Written at once; whether the write itself fails is not the point.
+			tc.SetWriteDeadline(time.Now().Add(time.Second))
+			_, _ = tc.Write([]byte("late"))
+
+			if move {
+				time.Sleep(settle)
+				if got := received(); got != before {
+					t.Fatalf("trial %d: the old upstream received %d message(s) written after the move", i, got-before)
+				}
+			} else {
+				deadline := time.Now().Add(5 * time.Second)
+				for received() == before && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				if received() != before+1 {
+					t.Fatalf("trial %d without a move: the upstream received %d message(s), want 1", i, received()-before)
+				}
+			}
+			tc.Close()
+		}
 	}
 }

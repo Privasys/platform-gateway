@@ -4,6 +4,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -53,8 +54,9 @@ func NewTracker() *Tracker {
 }
 
 // Track registers open traffic of the given kind for host. closeFn must
-// tear it down and may block (it runs on its own goroutine). The returned
-// release removes the entry and must be called when the traffic ends.
+// tear it down and may block for a moment (it runs on its own goroutine; a
+// cut waits for it, up to cutWait). The returned release removes the entry
+// and must be called when the traffic ends.
 func (t *Tracker) Track(host, kind string, closeFn func()) (release func()) {
 	return t.TrackTarget(host, "", kind, closeFn)
 }
@@ -108,9 +110,43 @@ func (t *Tracker) Open(host string) int {
 	return len(t.hosts[strings.ToLower(host)])
 }
 
+// cutWait bounds how long a cut waits for the close functions. Closing a
+// socket returns at once; a close that says goodbye first (a sealed stream)
+// may take longer, and must not hold up the route table beyond this.
+const cutWait = 2 * time.Second
+
+// closeAll runs the close functions side by side and returns when all have
+// returned, or after cutWait. A cut therefore returns with the traffic
+// stopped: nothing more is forwarded once the caller carries on.
+func closeAll(host string, entries []tracked) {
+	if len(entries) == 0 {
+		return
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, e := range entries {
+		wg.Add(1)
+		go func(closeFn func()) {
+			defer wg.Done()
+			closeFn()
+		}(e.close)
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(cutWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		log.Printf("route %q: closing %d open took longer than %s; carrying on", host, len(entries), cutWait)
+	}
+}
+
 // CutHost closes everything open to host and returns how many entries it
-// cut. The close functions run asynchronously so a slow close handshake
-// never holds up the route table swap.
+// cut. It returns once they are closed (see closeAll), so nothing is still
+// being forwarded when the route table update carries on.
 func (t *Tracker) CutHost(host string) int {
 	if t == nil {
 		return 0
@@ -122,11 +158,13 @@ func (t *Tracker) CutHost(host string) int {
 	t.mu.Unlock()
 
 	byKind := make(map[string]int)
+	entries := make([]tracked, 0, len(m))
 	for _, e := range m {
 		byKind[e.kind]++
 		cuts.WithLabelValues(host, e.kind).Inc()
-		go e.close()
+		entries = append(entries, e)
 	}
+	closeAll(host, entries)
 	if len(m) > 0 {
 		log.Printf("route %q quarantined: cut %d open (%v)", host, len(m), byKind)
 	}
@@ -143,7 +181,7 @@ var retiredCuts = promauto.NewCounterVec(prometheus.CounterOpts{
 // many entries it cut. Traffic already opened for the new target stays.
 // Traffic registered without a target is cut as well: when in doubt, a
 // connection must not keep reaching the place a host has moved away from.
-// The close functions run asynchronously, as in CutHost.
+// It returns once they are closed, as CutHost does.
 func (t *Tracker) CutRetired(host, target string) int {
 	if t == nil {
 		return 0
@@ -167,8 +205,8 @@ func (t *Tracker) CutRetired(host, target string) int {
 	for _, e := range cut {
 		byKind[e.kind]++
 		retiredCuts.WithLabelValues(host, e.kind).Inc()
-		go e.close()
 	}
+	closeAll(host, cut)
 	if len(cut) > 0 {
 		log.Printf("route %q retired: cut %d open (%v)", host, len(cut), byKind)
 	}
