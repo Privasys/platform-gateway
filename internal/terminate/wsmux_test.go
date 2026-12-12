@@ -47,6 +47,9 @@ func selfSignedTLS(t *testing.T, cn string) tls.Certificate {
 // every OPEN by echoing its sealed envelope back as DATA and echoes DATA.
 // muxStatus != 101 refuses the mux upgrade with that status instead, and any
 // non-mux request gets a fixed 418 (to make v1 passthrough observable).
+// fakeEnclaveData counts the data frames every fake enclave has received.
+var fakeEnclaveData atomic.Int64
+
 func fakeEnclave(t *testing.T, muxStatus int) (addr string, opens *atomic.Int32) {
 	return fakeEnclaveWith(t, muxStatus, nil)
 }
@@ -120,6 +123,7 @@ func fakeEnclaveWith(t *testing.T, muxStatus int, onOpen func(host string)) (add
 						}
 						write(muxTypeData, sid, stream, env)
 					case muxTypeData:
+						fakeEnclaveData.Add(1)
 						write(muxTypeData, sid, stream, payload)
 					case muxTypeClose:
 						write(muxTypeClose, sid, stream, payload)

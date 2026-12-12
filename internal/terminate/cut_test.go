@@ -186,3 +186,55 @@ func TestQuarantineCutsStreamingResponse(t *testing.T) {
 		t.Fatal("upstream request was not cancelled")
 	}
 }
+
+// TestCutSealedStreamRelaysNothingAfterwards checks that once the update that
+// quarantines a route has returned, a message the browser sends on its sealed
+// stream at once is not relayed to the enclave. Without the quarantine the
+// same message is.
+func TestCutSealedStreamRelaysNothingAfterwards(t *testing.T) {
+	for _, cut := range []bool{true, false} {
+		enclaveAddr, _ := fakeEnclave(t, http.StatusSwitchingProtocols)
+		table, tracker, h, route := quarantineCutSetup(t, "app.test", enclaveAddr)
+		gwAddr := startGateway(t, h, route)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ws, _, err := websocket.Dial(ctx, "wss://app.test/live", &websocket.DialOptions{
+			HTTPClient:   wsClient(t, gwAddr, "app.test"),
+			Subprotocols: []string{sealedWSSubprotocol, "session-abc", "00000000000000aa"},
+		})
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		if err := ws.Write(ctx, websocket.MessageBinary, []byte("open")); err != nil {
+			t.Fatalf("send open: %v", err)
+		}
+		if _, _, err := ws.Read(ctx); err != nil {
+			t.Fatalf("ack: %v", err)
+		}
+		waitOpen(t, tracker, "app.test", 1)
+		before := fakeEnclaveData.Load()
+
+		if cut {
+			quarantineRoute(table, route)
+		}
+		// Sent at once; whether the write itself fails is not the point.
+		_ = ws.Write(ctx, websocket.MessageBinary, []byte("late"))
+
+		if cut {
+			time.Sleep(200 * time.Millisecond)
+			if got := fakeEnclaveData.Load(); got != before {
+				t.Fatalf("the enclave received %d data frame(s) sent after the cut", got-before)
+			}
+		} else {
+			deadline := time.Now().Add(5 * time.Second)
+			for fakeEnclaveData.Load() == before && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if got := fakeEnclaveData.Load(); got != before+1 {
+				t.Fatalf("without a cut the enclave received %d data frame(s), want 1", got-before)
+			}
+		}
+		ws.CloseNow()
+		cancel()
+	}
+}

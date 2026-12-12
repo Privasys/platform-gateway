@@ -246,9 +246,14 @@ func (h *Handler) serveSealedWSMux(w *connResponseWriter, req *http.Request, rou
 	// Track the stream so a quarantine cuts it (telling the enclave and
 	// the browser), then check again: a quarantine that landed while the
 	// socket was being accepted is caught here.
+	// A cut stops the stream first, so nothing more is relayed either way,
+	// and only then says goodbye: to the enclave, and to the browser on its
+	// own goroutine, since a browser may take seconds to answer a close and
+	// the cut (and the route table update behind it) must not wait for that.
 	closeQuarantined := func() {
+		st.stop()
 		_ = mc.writeFrame(muxTypeClose, p.sessionID, p.streamID, encodeMuxClose(websocket.StatusTryAgainLater, ""))
-		st.finish(websocket.StatusTryAgainLater, "enclave quarantined")
+		go st.finish(websocket.StatusTryAgainLater, "enclave quarantined")
 	}
 	release := h.tracker.TrackTarget(route.SNI, route.Target(), quarantine.KindSealedWS, closeQuarantined)
 	defer release()
@@ -292,6 +297,12 @@ func (h *Handler) serveSealedWSMux(w *connResponseWriter, req *http.Request, rou
 			case payload = <-st.outbound:
 				st.queued.Add(-int64(len(payload)))
 				st.markAnswered()
+			}
+			// A stopped stream relays nothing more, queued or not.
+			select {
+			case <-st.done:
+				return
+			default:
 			}
 			wctx, cancel := context.WithTimeout(context.Background(), gwMuxWriteTimeout)
 			err := browser.Write(wctx, websocket.MessageBinary, payload)
@@ -347,6 +358,14 @@ func (h *Handler) serveSealedWSMux(w *connResponseWriter, req *http.Request, rou
 				_ = mc.writeFrame(muxTypeClose, p.sessionID, p.streamID, encodeMuxClose(code, ""))
 			}
 			return
+		}
+		// A stream stopped while this message was being read relays nothing
+		// more: the message is dropped, not sent to the enclave.
+		select {
+		case <-st.done:
+			releaseBrowserBytes(reader.source, held)
+			return
+		default:
 		}
 		err = mc.writeFrame(muxTypeData, p.sessionID, p.streamID, data)
 		releaseBrowserBytes(reader.source, held)
@@ -528,7 +547,9 @@ type gwStream struct {
 	// queued is the bytes waiting in outbound (gwMuxStreamQueueBytes).
 	queued atomic.Int64
 	done   chan struct{}
-	once   sync.Once
+	// stopOnce guards done; once guards the browser close.
+	stopOnce sync.Once
+	once     sync.Once
 	// answered closes when the enclave sends the stream its first frame (the
 	// sealed ack of the open): until then the gateway reads nothing more
 	// from the browser.
@@ -687,10 +708,17 @@ func (b *browserReader) read(ctx context.Context) (data []byte, reserved int64, 
 // read.
 var errNotBinary = errors.New("wsmux: binary sealed frames only")
 
-// finish closes the browser side exactly once and marks the stream done.
+// stop marks the stream done, exactly once: from then on neither pump relays
+// anything. It does not block.
+func (st *gwStream) stop() {
+	st.stopOnce.Do(func() { close(st.done) })
+}
+
+// finish stops the stream and closes the browser side exactly once. The
+// close handshake with the browser may take a moment.
 func (st *gwStream) finish(code websocket.StatusCode, reason string) {
+	st.stop()
 	st.once.Do(func() {
-		close(st.done)
 		if err := st.browser.Close(code, reason); err != nil {
 			st.browser.CloseNow()
 		}
