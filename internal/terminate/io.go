@@ -55,6 +55,11 @@ type connResponseWriter struct {
 	// own holds the headers the gateway itself set before handing the
 	// writer to the reverse proxy (see keepOwnHeaders).
 	own http.Header
+	// head is set for a HEAD request; noBody once the response is one that
+	// carries no body (HEAD, 204, 304): it is then neither framed nor
+	// terminated as chunked, and nothing written to it is sent.
+	head   bool
+	noBody bool
 }
 
 func newConnResponseWriter(c net.Conn, br *bufio.Reader) *connResponseWriter {
@@ -119,7 +124,8 @@ func (w *connResponseWriter) WriteHeader(code int) {
 	// Otherwise fall back to chunked so we can stream SSE/long bodies.
 	// 1xx responses (the 101 Switching Protocols written by the WebSocket
 	// accept before hijacking) carry no body and must not be framed.
-	if code >= 200 && w.header.Get("Content-Length") == "" && w.header.Get("Transfer-Encoding") == "" {
+	w.noBody = w.head || code == http.StatusNoContent || code == http.StatusNotModified
+	if code >= 200 && !w.noBody && w.header.Get("Content-Length") == "" && w.header.Get("Transfer-Encoding") == "" {
 		w.chunked = true
 		w.header.Set("Transfer-Encoding", "chunked")
 	}
@@ -140,6 +146,9 @@ func (w *connResponseWriter) WriteHeader(code int) {
 func (w *connResponseWriter) Write(p []byte) (int, error) {
 	if !w.wroteHeader {
 		w.WriteHeader(200)
+	}
+	if w.noBody {
+		return len(p), nil
 	}
 	if w.chunked {
 		// Emit a single chunk per Write call.

@@ -362,6 +362,7 @@ func (h *Handler) serveHTTP(tlsConn *tls.Conn, route routetable.Route, rp *httpu
 		if m := h.maintenance(route); m != nil {
 			maintenance.Answered(route.SNI, quarantine.ModeTerminate)
 			w := newConnResponseWriter(tlsConn, br)
+			w.head = req.Method == http.MethodHead
 			w.Header().Set("Connection", "close")
 			maintenance.Write(w, req, m, h.corsRefusalHeaders(req))
 			w.flushClose(req)
@@ -428,6 +429,7 @@ func (h *Handler) serveHTTP(tlsConn *tls.Conn, route routetable.Route, rp *httpu
 
 		// We want to write the response back over the same TLS conn.
 		w := newConnResponseWriter(tlsConn, br)
+		w.head = req.Method == http.MethodHead
 		// Inject CORS response headers for allowed origins so the
 		// browser accepts the cross-origin response. The proxy strips
 		// hop-by-hop headers; CORS headers are end-to-end and safe to

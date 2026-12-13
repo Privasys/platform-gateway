@@ -72,3 +72,45 @@ func TestInterimResponseLeavesOneFramedResponse(t *testing.T) {
 		}
 	}
 }
+
+// TestBodylessResponseLeavesNothingBehind checks that a response without a
+// body (204, 304, the answer to HEAD) is not followed by a chunked terminator,
+// so the next response on the connection starts where the browser expects it.
+func TestBodylessResponseLeavesNothingBehind(t *testing.T) {
+	for _, c := range []struct {
+		method string
+		code   int
+	}{{http.MethodGet, http.StatusNoContent}, {http.MethodGet, http.StatusNotModified}, {http.MethodHead, http.StatusOK}} {
+		t.Run(fmt.Sprintf("%s/%d", c.method, c.code), func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/after" {
+					_, _ = w.Write([]byte("after"))
+					return
+				}
+				w.WriteHeader(c.code)
+			}))
+			defer srv.Close()
+			route := routetable.Route{SNI: quarantineTestHost, Upstream: srv.Listener.Addr().String()}
+			h := newTestHandler(t, func(string) (routetable.Route, bool) { return route, true })
+			tc, br := terminatedClient(t, h, route)
+
+			resp, _ := roundTrip(t, tc, br, mustRequest(t, c.method, ""))
+			if resp.StatusCode != c.code {
+				t.Fatalf("status %d, want %d", resp.StatusCode, c.code)
+			}
+			if te := resp.TransferEncoding; len(te) != 0 {
+				t.Fatalf("a response without a body is framed as %v", te)
+			}
+			if n := br.Buffered(); n != 0 {
+				stray, _ := br.Peek(n)
+				t.Fatalf("stray bytes after the response: %q", stray)
+			}
+			next := mustRequest(t, http.MethodGet, "")
+			next.URL.Path = "/after"
+			resp, body := roundTrip(t, tc, br, next)
+			if resp.StatusCode != http.StatusOK || body != "after" {
+				t.Fatalf("next response: %d %q", resp.StatusCode, body)
+			}
+		})
+	}
+}
