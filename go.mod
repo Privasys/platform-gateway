@@ -2,7 +2,7 @@ module github.com/Privasys/platform-gateway
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.12
 
 godebug multipathtcp=0
 
