@@ -52,6 +52,9 @@ type connResponseWriter struct {
 	bodyBuf        []byte
 	bodyBuffered   bool
 	hijacked       bool
+	// own holds the headers the gateway itself set before handing the
+	// writer to the reverse proxy (see keepOwnHeaders).
+	own http.Header
 }
 
 func newConnResponseWriter(c net.Conn, br *bufio.Reader) *connResponseWriter {
@@ -85,8 +88,24 @@ func (w *connResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *connResponseWriter) Header() http.Header { return w.header }
 
+// keepOwnHeaders records the headers set so far as the gateway's own. They
+// are on the final response whatever the upstream sends before it.
+func (w *connResponseWriter) keepOwnHeaders() { w.own = w.header.Clone() }
+
 func (w *connResponseWriter) WriteHeader(code int) {
 	if w.wroteHeader {
+		return
+	}
+	// An interim response (103 Early Hints, 100 Continue) is not forwarded:
+	// the one response this writer frames is the final one. The reverse
+	// proxy copies the interim headers into the map it got from Header()
+	// and clears that map afterwards, so the writer moves to a fresh map
+	// holding only the gateway's own headers. 101 is the WebSocket accept,
+	// written immediately before a hijack, and stays as it was.
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		if w.own != nil {
+			w.header = w.own.Clone()
+		}
 		return
 	}
 	w.wroteHeader = true

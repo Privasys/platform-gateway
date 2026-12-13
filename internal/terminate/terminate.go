@@ -445,6 +445,7 @@ func (h *Handler) serveHTTP(tlsConn *tls.Conn, route routetable.Route, rp *httpu
 			w.Header().Set("Access-Control-Expose-Headers",
 				"X-Privasys-Reason, X-Privasys-EncAuth-Reject, X-Privasys-Inner-Status, X-Privasys-Edge")
 		}
+		w.keepOwnHeaders()
 		rp.ServeHTTP(w, req)
 		release()
 		cancelReq()
@@ -620,6 +621,9 @@ func (h *Handler) proxyFor(route routetable.Route) (*httputil.ReverseProxy, erro
 	// allowed". Strip the upstream copies so only the gateway's
 	// values survive.
 	rp.ModifyResponse = func(resp *http.Response) error {
+		// Alt-Svc would tell the browser to reach this origin somewhere other
+		// than the gateway. An app behind the gateway never sets that.
+		resp.Header.Del("Alt-Svc")
 		if work := h.plannedWork(route); work != nil {
 			planned.Replace(resp, work)
 		}
