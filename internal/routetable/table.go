@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -119,6 +120,21 @@ func (r Route) Target() string {
 		pp = "1"
 	}
 	return r.Upstream + "|" + r.UpstreamName() + "|" + r.Mode + "|" + pp + "|" + string(r.AttestationPolicy)
+}
+
+// TunnelPrefix marks an upstream reached over an enclave's own tunnel.
+const TunnelPrefix = "tunnel:"
+
+// ValidUpstream says whether upstream is one the gateway serves: an IP
+// address with a port, or "tunnel:<enclave_id>". A DNS name is never one. The
+// gateway ties a route's connections to the address they were opened to, and a
+// name can come to mean another machine without the route changing.
+func ValidUpstream(upstream string) bool {
+	if id, ok := strings.CutPrefix(upstream, TunnelPrefix); ok {
+		return id != ""
+	}
+	ap, err := netip.ParseAddrPort(upstream)
+	return err == nil && ap.Port() != 0 && ap.Addr().Zone() == ""
 }
 
 // StateMaintenance marks a route whose app is between two deployments. The

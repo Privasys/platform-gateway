@@ -434,3 +434,25 @@ func TestMaintenanceNow(t *testing.T) {
 		t.Errorf("entering and leaving maintenance retired %d routes", fired)
 	}
 }
+
+// TestValidUpstream: an IP address with a port or a tunnel, nothing else.
+func TestValidUpstream(t *testing.T) {
+	for upstream, want := range map[string]bool{
+		"10.0.0.1:443":         true,
+		"[2001:db8::1]:8445":   true,
+		"tunnel:enc-1":         true,
+		"tunnel:":              false,
+		"":                     false,
+		"10.0.0.1":             false,
+		"10.0.0.1:0":           false,
+		"enclave.example:443":  false,
+		"localhost:443":        false,
+		"[fe80::1%eth0]:443":   false,
+		"10.0.0.1:443/path":    false,
+		"https://10.0.0.1:443": false,
+	} {
+		if got := ValidUpstream(upstream); got != want {
+			t.Errorf("ValidUpstream(%q) = %v, want %v", upstream, got, want)
+		}
+	}
+}

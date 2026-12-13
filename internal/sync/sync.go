@@ -32,6 +32,27 @@ var emptyRefused = promauto.NewCounter(prometheus.CounterOpts{
 	Help: "Route answers with no routes that were not applied over a table that has some",
 })
 
+var upstreamRefused = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "gateway_sync_upstream_refused_total",
+	Help: "Routes left out of the table because their upstream is neither an IP address with a port nor a tunnel",
+})
+
+// servable returns the routes whose upstream the gateway serves (see
+// routetable.ValidUpstream). The others are left out of the table, logged and
+// counted: their hosts answer as hosts without a route.
+func servable(routes []routetable.Route) []routetable.Route {
+	kept := routes[:0:0]
+	for _, r := range routes {
+		if !routetable.ValidUpstream(r.Upstream) {
+			upstreamRefused.Inc()
+			log.Printf("route %q refused: upstream %q is neither an IP address with a port nor a tunnel", r.SNI, r.Upstream)
+			continue
+		}
+		kept = append(kept, r)
+	}
+	return kept
+}
+
 // Syncer periodically fetches routes from the management service.
 type Syncer struct {
 	table    *routetable.Table
@@ -129,6 +150,13 @@ func (s *Syncer) fetchOnce(ctx context.Context) {
 		return
 	}
 
+	// The version is the control plane's, or computed over what it sent, so
+	// an answer that has not changed is not looked at again.
+	if result.Version == "" {
+		result.Version = routetable.ComputeVersion(result.Routes)
+	}
+	result.Routes = servable(result.Routes)
+
 	// An answer with no routes would empty the table and close every open
 	// connection on this gateway. One wrong answer from the control plane (a
 	// query that failed quietly, a database just restored) must not do that:
@@ -139,10 +167,6 @@ func (s *Syncer) fetchOnce(ctx context.Context) {
 		emptyRefused.Inc()
 		s.recordError(fmt.Errorf("fetch routes: the control plane sent no routes without saying the table is empty; keeping the %d in place", s.table.Count()))
 		return
-	}
-
-	if result.Version == "" {
-		result.Version = routetable.ComputeVersion(result.Routes)
 	}
 
 	previous := s.table.Snapshot()
