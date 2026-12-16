@@ -52,7 +52,7 @@ func main() {
 	syncer := routesync.New(table, cfg.ManagementURL, cfg.AuthToken, cfg.PollInterval)
 
 	// Health/metrics server
-	healthSrv := health.New(table, syncer)
+	healthSrv := health.New(table, syncer, cfg.HealthToken)
 	httpSrv := &http.Server{
 		Addr:         cfg.HealthAddr,
 		Handler:      healthSrv.Handler(),

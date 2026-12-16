@@ -108,7 +108,8 @@ A route can also carry `planned`: the platform announced work on the app or its 
 | Flag | Env | Default | Description |
 |---|---|---|---|
 | `-listen` | `GATEWAY_LISTEN` | `:443` | TCP listen address for client connections |
-| `-health` | `GATEWAY_HEALTH` | `:9090` | HTTP listen address for health and metrics |
+| `-health` | `GATEWAY_HEALTH` | `127.0.0.1:9090` | HTTP listen address for health and metrics. Loopback by default: the gateway refuses to start on any other address without `-health-token` |
+| `-health-token` | `GATEWAY_HEALTH_TOKEN` | (empty) | Bearer token every health and metrics request must carry (`Authorization: Bearer <token>`); required when `-health` is not a loopback address |
 | `-management-url` | `GATEWAY_MANAGEMENT_URL` | none | Control plane base URL (required, must be `https`) |
 | `-auth-token` | `GATEWAY_AUTH_TOKEN` | none | Bearer token for route sync |
 | `-poll-interval` | `GATEWAY_POLL_INTERVAL` | `5` (s) | Route sync polling interval |
@@ -159,6 +160,8 @@ gh attestation verify platform-gateway-linux-amd64 -R Privasys/platform-gateway
 ```bash
 docker build -t platform-gateway .
 docker run -p 443:443 -p 9090:9090 \
+  -e GATEWAY_HEALTH=0.0.0.0:9090 \
+  -e GATEWAY_HEALTH_TOKEN=<health token> \
   -e GATEWAY_MANAGEMENT_URL=https://api.developer.privasys.org \
   -e GATEWAY_AUTH_TOKEN=<token> \
   platform-gateway
@@ -166,7 +169,9 @@ docker run -p 443:443 -p 9090:9090 \
 
 ## Endpoints
 
-### Health & metrics (`:9090`)
+### Health & metrics (`127.0.0.1:9090`)
+
+The listener is for the gateway's own host. On another address every request needs the health token.
 
 | Path | Description |
 |---|---|
@@ -181,7 +186,6 @@ docker run -p 443:443 -p 9090:9090 \
 | `gateway_connections_total` | Counter | Total connections accepted |
 | `gateway_connections_active` | Gauge | Currently active connections |
 | `gateway_connection_errors_total` | Counter | Errors by reason (`client_read`, `sni_parse`, `no_route`, `dial_upstream`, `write_upstream`, `adopter_not_direct`, ...) |
-| `gateway_bytes_total` | Counter | Bytes transferred by direction (`client_to_upstream`, `upstream_to_client`) |
 | `gateway_quarantine_refusals_total` | Counter | Requests (terminate) and connections (splice) refused because their route is quarantined, by `host` and `mode` (`terminate`, `splice`) |
 | `gateway_quarantine_cuts_total` | Counter | Open connections and streams closed because their route became quarantined, by `host` and `mode` (`splice`, `http`, `websocket`, `sealed_ws`) |
 

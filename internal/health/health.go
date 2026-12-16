@@ -2,6 +2,7 @@
 package health
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -16,14 +17,17 @@ type Server struct {
 	table  *routetable.Table
 	syncer *routesync.Syncer
 	mux    *http.ServeMux
+	token  string
 }
 
-// New creates a health/metrics server.
-func New(table *routetable.Table, syncer *routesync.Syncer) *Server {
+// New creates a health/metrics server. A non-empty token is required, as
+// "Authorization: Bearer <token>", on every request.
+func New(table *routetable.Table, syncer *routesync.Syncer, token string) *Server {
 	s := &Server{
 		table:  table,
 		syncer: syncer,
 		mux:    http.NewServeMux(),
+		token:  token,
 	}
 
 	s.mux.HandleFunc("/healthz", s.handleHealth)
@@ -35,7 +39,17 @@ func New(table *routetable.Table, syncer *routesync.Syncer) *Server {
 
 // Handler returns the HTTP handler.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	if s.token == "" {
+		return s.mux
+	}
+	want := []byte("Bearer " + s.token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

@@ -4,6 +4,8 @@ package config
 import (
 	"flag"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"time"
@@ -12,7 +14,8 @@ import (
 // Config holds all gateway configuration.
 type Config struct {
 	ListenAddr    string        // TCP address to listen on (e.g. ":443")
-	HealthAddr    string        // HTTP address for health/metrics (e.g. ":9090")
+	HealthAddr    string        // HTTP address for health/metrics (default "127.0.0.1:9090")
+	HealthToken   string        // bearer token every health/metrics request must carry; required when HealthAddr is not a loopback address
 	ManagementURL string        // Management service URL (e.g. "https://api.developer.privasys.org")
 	AuthToken     string        // Bearer token for management service (monitoring+ role)
 	PollInterval  time.Duration // How often to sync routes
@@ -54,7 +57,8 @@ func Load() (*Config, error) {
 	cfg := &Config{}
 
 	flag.StringVar(&cfg.ListenAddr, "listen", envOr("GATEWAY_LISTEN", ":443"), "TCP listen address")
-	flag.StringVar(&cfg.HealthAddr, "health", envOr("GATEWAY_HEALTH", ":9090"), "Health/metrics HTTP address")
+	flag.StringVar(&cfg.HealthAddr, "health", envOr("GATEWAY_HEALTH", "127.0.0.1:9090"), "Health/metrics HTTP address. Loopback by default; any other address needs -health-token")
+	flag.StringVar(&cfg.HealthToken, "health-token", envOr("GATEWAY_HEALTH_TOKEN", ""), "Bearer token every health/metrics request must carry (required when -health is not a loopback address)")
 	flag.StringVar(&cfg.ManagementURL, "management-url", envOr("GATEWAY_MANAGEMENT_URL", ""), "Management service URL")
 	flag.StringVar(&cfg.AuthToken, "auth-token", envOr("GATEWAY_AUTH_TOKEN", ""), "Bearer token for management service")
 	pollSec := flag.Int("poll-interval", envOrInt("GATEWAY_POLL_INTERVAL", 5), "Route sync poll interval in seconds")
@@ -90,6 +94,12 @@ func Load() (*Config, error) {
 
 // validate refuses a configuration the gateway must not start with.
 func (cfg *Config) validate() error {
+	// The health and metrics listener is for this host. Anything on the same
+	// network can reach any other address, tenants' workloads included, so
+	// such an address needs a token.
+	if !loopbackAddr(cfg.HealthAddr) && cfg.HealthToken == "" {
+		return fmt.Errorf("health address %q is not a loopback address: set a token (-health-token or GATEWAY_HEALTH_TOKEN) or listen on 127.0.0.1", cfg.HealthAddr)
+	}
 	if cfg.ManagementURL == "" {
 		return fmt.Errorf("management-url is required (set -management-url or GATEWAY_MANAGEMENT_URL)")
 	}
@@ -112,6 +122,20 @@ func (cfg *Config) validate() error {
 		return fmt.Errorf("terminate mode requires upstream-ca (set -upstream-ca or GATEWAY_UPSTREAM_CA): the CA every enclave certificate chains to")
 	}
 	return nil
+}
+
+// loopbackAddr reports whether addr (host:port) listens on loopback only: a
+// loopback IP or "localhost". An empty host listens on every interface.
+func loopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
 }
 
 func envOr(key, fallback string) string {

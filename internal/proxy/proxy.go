@@ -41,10 +41,6 @@ var (
 		Name: "gateway_connection_errors_total",
 		Help: "Connection errors by type",
 	}, []string{"reason"})
-	bytesTransferred = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "gateway_bytes_total",
-		Help: "Bytes transferred",
-	}, []string{"direction"})
 )
 
 // Gateway is an L4/L7 TCP proxy that routes based on TLS ClientHello SNI.
@@ -479,8 +475,7 @@ func (g *Gateway) splice(client, backend net.Conn) {
 
 	// client → backend
 	go func() {
-		n := g.copyWithIdleTimeout(backend, client)
-		bytesTransferred.WithLabelValues("client_to_backend").Add(float64(n))
+		g.copyWithIdleTimeout(backend, client)
 		if cw, ok := backend.(closeWriter); ok {
 			cw.CloseWrite()
 		}
@@ -489,8 +484,7 @@ func (g *Gateway) splice(client, backend net.Conn) {
 
 	// backend → client
 	go func() {
-		n := g.copyWithIdleTimeout(client, backend)
-		bytesTransferred.WithLabelValues("backend_to_client").Add(float64(n))
+		g.copyWithIdleTimeout(client, backend)
 		if cw, ok := client.(closeWriter); ok {
 			cw.CloseWrite()
 		}
