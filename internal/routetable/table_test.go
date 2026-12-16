@@ -1,9 +1,7 @@
 package routetable
 
 import (
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -183,21 +181,102 @@ func TestRouteStateRelease(t *testing.T) {
 	}
 }
 
-// TestComputeVersionState checks that the state moves the computed
-// version, and that routes without a state keep the version they had
-// before the field existed.
+// TestComputeVersionState checks that the state moves the computed version.
 func TestComputeVersionState(t *testing.T) {
 	active := []Route{{SNI: "a", Upstream: "1"}}
 	quarantined := []Route{{SNI: "a", Upstream: "1", State: StateQuarantined}}
 	if ComputeVersion(active) == ComputeVersion(quarantined) {
 		t.Error("quarantine should change the version")
 	}
+}
 
-	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%s\n", "a", "1", "")
-	legacy := fmt.Sprintf("sha256:%x", h.Sum(nil))
-	if got := ComputeVersion(active); got != legacy {
-		t.Errorf("version without state = %q, want legacy %q", got, legacy)
+// TestComputeVersionCoversEveryField changes one field of a route at a time,
+// every field the feed carries, and checks that each change moves the version.
+// A field added to Route later is covered without being listed in
+// ComputeVersion; add it here too.
+func TestComputeVersionCoversEveryField(t *testing.T) {
+	until := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	base := Route{
+		SNI: "app.adopter.example", Upstream: "10.0.0.1:443",
+		AttestationPolicy: json.RawMessage(`{"expected_oids":{"1.2":"aa"}}`),
+		Canonical:         "app.apps.privasys.org",
+		Planned:           &PlannedWork{Until: until, App: "App", StatusURL: "https://status.example"},
+		Maintenance:       &Maintenance{Until: until, App: "App", Message: "back soon"},
+	}
+	v0 := ComputeVersion([]Route{base})
+	changes := map[string]func(r *Route){
+		"sni":                func(r *Route) { r.SNI = "other.adopter.example" },
+		"upstream":           func(r *Route) { r.Upstream = "10.0.0.2:443" },
+		"policy":             func(r *Route) { r.AttestationPolicy = json.RawMessage(`{"expected_oids":{"1.2":"bb"}}`) },
+		"policy bytes only":  func(r *Route) { r.AttestationPolicy = json.RawMessage(`{"expected_oids": {"1.2":"aa"}}`) },
+		"state":              func(r *Route) { r.State = StateMaintenance },
+		"canonical":          func(r *Route) { r.Canonical = "other.apps.privasys.org" },
+		"mode":               func(r *Route) { r.Mode = ModeDirect },
+		"proxy_protocol":     func(r *Route) { r.ProxyProtocol = true },
+		"planned until":      func(r *Route) { p := *r.Planned; p.Until = until.Add(time.Hour); r.Planned = &p },
+		"planned app":        func(r *Route) { p := *r.Planned; p.App = "Other"; r.Planned = &p },
+		"planned status_url": func(r *Route) { p := *r.Planned; p.StatusURL = "https://other.example"; r.Planned = &p },
+		"planned removed":    func(r *Route) { r.Planned = nil },
+		"maintenance until":  func(r *Route) { m := *r.Maintenance; m.Until = until.Add(time.Minute); r.Maintenance = &m },
+		"maintenance app":    func(r *Route) { m := *r.Maintenance; m.App = "Other"; r.Maintenance = &m },
+		"maintenance text":   func(r *Route) { m := *r.Maintenance; m.Message = "later"; r.Maintenance = &m },
+	}
+	for name, change := range changes {
+		r := base
+		change(&r)
+		if ComputeVersion([]Route{r}) == v0 {
+			t.Errorf("changing %s does not move the version", name)
+		}
+	}
+	// Routes reordered, the same set: the same version.
+	a, b := Route{SNI: "a", Upstream: "10.0.0.1:1"}, Route{SNI: "b", Upstream: "10.0.0.1:2"}
+	if ComputeVersion([]Route{a, b}) != ComputeVersion([]Route{b, a}) {
+		t.Error("the version depends on the order of distinct hosts")
+	}
+}
+
+// TestCanonicalOnlyChangeInstallsAndCuts is the 12-16 case: an adopter alias
+// whose canonical app changes and nothing else. The new route must be
+// installed and the old one retired (its connections cut), whether the server
+// sends a version that did not move, or no version at all.
+func TestCanonicalOnlyChangeInstallsAndCuts(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version func([]Route) string
+	}{
+		{name: "server version unchanged", version: func([]Route) string { return "sha256:server" }},
+		{name: "no server version", version: ComputeVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			table := New()
+			var retired []Route
+			table.OnRetired(func(old Route) { retired = append(retired, old) })
+			old := Route{SNI: "app.adopter.example", Upstream: "10.0.0.1:443", Canonical: "first.apps.privasys.org"}
+			if !table.Update([]Route{old}, tc.version([]Route{old})) {
+				t.Fatal("first update not applied")
+			}
+			moved := old
+			moved.Canonical = "second.apps.privasys.org"
+			if !table.Update([]Route{moved}, tc.version([]Route{moved})) {
+				t.Fatal("a canonical-only change was skipped")
+			}
+			if got, _ := table.Lookup("app.adopter.example"); got.Canonical != "second.apps.privasys.org" {
+				t.Fatalf("route in place has canonical %q, want the new one", got.Canonical)
+			}
+			if len(retired) != 1 || retired[0].Canonical != "first.apps.privasys.org" {
+				t.Fatalf("retired = %+v, want the old route once", retired)
+			}
+			if !table.Superseded(old) {
+				t.Error("a connection opened for the old canonical is not superseded")
+			}
+			// The same answer again changes nothing.
+			if table.Update([]Route{moved}, tc.version([]Route{moved})) {
+				t.Error("an unchanged answer was applied again")
+			}
+			if len(retired) != 1 {
+				t.Errorf("retired again: %+v", retired)
+			}
+		})
 	}
 }
 

@@ -4,6 +4,7 @@ package routetable
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -186,6 +187,7 @@ func (r Route) Quarantined() bool {
 type Table struct {
 	routes      atomic.Pointer[map[string]Route]
 	version     atomic.Pointer[string]
+	content     atomic.Pointer[string] // ComputeVersion of the routes in place
 	count       atomic.Int64
 	quarantined atomic.Int64
 
@@ -252,9 +254,14 @@ func (t *Table) LookupUpstream(sni string) (string, bool) {
 
 // Update replaces the entire routing table with the given routes.
 // Returns true if the table changed.
+//
+// An answer is skipped only when its version and its routes are both the
+// ones in place. The version is the server's word: a server that leaves a
+// field out of its version must not keep a changed route from being
+// installed, nor the connections opened for the old one from being cut.
 func (t *Table) Update(routes []Route, version string) bool {
-	currentVersion := t.version.Load()
-	if currentVersion != nil && *currentVersion == version && version != "" {
+	content := ComputeVersion(routes)
+	if cur, have := t.version.Load(), t.content.Load(); cur != nil && have != nil && *cur == version && *have == content {
 		return false
 	}
 
@@ -275,6 +282,7 @@ func (t *Table) Update(routes []Route, version string) bool {
 
 	prev := t.routes.Swap(&m)
 	t.version.Store(&version)
+	t.content.Store(&content)
 	t.count.Store(int64(len(routes)))
 	t.quarantined.Store(quarantined)
 
@@ -429,29 +437,38 @@ func (t *Table) QuarantinedCount() int {
 	return int(t.quarantined.Load())
 }
 
-// ComputeVersion computes a deterministic version string from a set of routes.
+// ComputeVersion computes a deterministic version string from a set of
+// routes. It covers every field of every route: each route is hashed as its
+// JSON encoding, followed by its attestation policy exactly as received (the
+// encoding compacts the policy, and Target compares the bytes). A field added
+// to Route later enters the version without anyone listing it here. Routes
+// are ordered by SNI, keeping the feed's order among duplicates, since the
+// last one wins in Update.
 func ComputeVersion(routes []Route) string {
 	sorted := make([]Route, len(routes))
 	copy(sorted, routes)
-	sort.Slice(sorted, func(i, j int) bool {
+	sort.SliceStable(sorted, func(i, j int) bool {
 		return sorted[i].SNI < sorted[j].SNI
 	})
 
 	h := sha256.New()
+	var n [8]byte
+	field := func(b []byte) {
+		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+		h.Write(n[:])
+		h.Write(b)
+	}
 	for _, r := range sorted {
-		fmt.Fprintf(h, "%s\x00%s\x00%s", r.SNI, r.Upstream, string(r.AttestationPolicy))
-		// Only a non-empty state enters the hash, so the version of a
-		// feed that carries no state is unchanged.
-		if r.State != "" {
-			fmt.Fprintf(h, "\x00%s", r.State)
+		enc, err := json.Marshal(r)
+		if err != nil {
+			// Only a policy that is not valid JSON fails to encode: hash the
+			// route without it, its bytes follow anyway.
+			c := r
+			c.AttestationPolicy = nil
+			enc, _ = json.Marshal(c)
 		}
-		if r.Planned != nil {
-			fmt.Fprintf(h, "\x00planned=%d", r.Planned.Until.Unix())
-		}
-		if r.Maintenance != nil {
-			fmt.Fprintf(h, "\x00maintenance=%d\x00%s\x00%s", r.Maintenance.Until.Unix(), r.Maintenance.App, r.Maintenance.Message)
-		}
-		h.Write([]byte("\n"))
+		field(enc)
+		field(r.AttestationPolicy)
 	}
 	return fmt.Sprintf("sha256:%x", h.Sum(nil))
 }
